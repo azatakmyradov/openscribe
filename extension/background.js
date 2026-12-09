@@ -32,6 +32,8 @@ async function api(path, body) {
 
 let queue = Promise.resolve();
 let lastShot = 0;
+const held = new Set();
+const CROSS_FRAME_MS = 150;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let state = Promise.resolve();
@@ -93,20 +95,24 @@ async function inject(tabId) {
 }
 
 async function pendingEdits(tabId, skipFrame) {
-  const frames = await chrome.webNavigation.getAllFrames({ tabId }).catch(() => null);
-  const events = [];
-  for (const { frameId } of frames || [{ frameId: 0 }]) {
-    if (frameId === skipFrame) continue;
-    const res = await chrome.tabs.sendMessage(tabId, { type: 'flush' }, { frameId }).catch(() => null);
-    events.push(...(res?.events || []));
+  const frames = ((await chrome.webNavigation.getAllFrames({ tabId }).catch(() => null)) || [{ frameId: 0 }]).filter((f) => f.frameId !== skipFrame);
+  const replies = await Promise.all(frames.map(({ frameId }) => chrome.tabs.sendMessage(tabId, { type: 'flush' }, { frameId }).catch(() => null)));
+  return replies.flatMap((r) => r?.events || []);
+}
+
+async function claimEdits(rec, event, windowId, frameId) {
+  const wait = (event.at || Date.now()) + CROSS_FRAME_MS - Date.now();
+  if (wait > 0) await sleep(wait);
+  for (const item of [...held]) {
+    if (item.frameId === frameId) continue;
+    held.delete(item);
+    await sendStep(rec, item.event, windowId, item.frameId);
   }
-  return events;
+  for (const edit of await pendingEdits(rec.tabId, frameId)) await sendStep(rec, edit, windowId);
 }
 
 async function sendStep(rec, event, windowId, frameId) {
-  if (event.kind === 'click') {
-    for (const edit of await pendingEdits(rec.tabId, frameId)) await sendStep(rec, edit, windowId);
-  }
+  if (event.kind === 'click') await claimEdits(rec, event, windowId, frameId);
   const { at = Date.now(), ...step } = event;
   const shot = await screenshot(rec, windowId, at, step.url);
   const body = { ...step, at, screenshot: shot?.data, shot_start: shot?.start, shot_end: shot?.end, masks: shot ? shot.masks : [] };
@@ -127,6 +133,7 @@ async function start(tabId) {
   if (!tab || !/^https?:|^file:/.test(tab.url || '')) throw new Error('Open the web page you want to record first');
   try {
     await inject(tab.id);
+    await chrome.tabs.sendMessage(tab.id, { type: 'reset' }).catch(() => {});
   } catch {
     throw new Error(tab.url.startsWith('file:') ? 'Allow access to file URLs for OpenScribe in chrome://extensions first' : 'Chrome doesn’t allow recording this page');
   }
@@ -217,7 +224,13 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       case 'event': {
         const rec = await recording();
         if (!rec || sender.tab?.id !== rec.tabId) return { ok: false };
-        enqueue(rec, () => sendStep(rec, msg.event, sender.tab.windowId, sender.frameId));
+        if (msg.event.kind === 'input') {
+          const item = { event: msg.event, frameId: sender.frameId };
+          held.add(item);
+          enqueue(rec, () => (held.delete(item) ? sendStep(rec, msg.event, sender.tab.windowId, sender.frameId) : null));
+        } else {
+          enqueue(rec, () => sendStep(rec, msg.event, sender.tab.windowId, sender.frameId));
+        }
         return { ok: true };
       }
       case 'status': {

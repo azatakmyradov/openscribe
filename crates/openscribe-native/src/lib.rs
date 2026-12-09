@@ -247,7 +247,7 @@ struct Pipeline<'a, B: Backend, F: Fn(Action)> {
     editing: Option<(Element, B::Handle)>,
     scrubbed: bool,
     had_pause: bool,
-    protected: Vec<(Bounds, B::Handle)>,
+    protected: Vec<(Option<Bounds>, B::Handle)>,
     paused_fields: Vec<B::Handle>,
     paused: bool,
     ignore: Vec<String>,
@@ -275,10 +275,9 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
 
     fn protect(&mut self, element: &Element, handle: B::Handle) {
         self.live_masks();
-        if let Some(b) = element.bounds
-            && !self.protected.iter().any(|(p, _)| *p == b)
-        {
-            self.protected.push((b, handle));
+        let duplicate = element.bounds.is_some_and(|b| self.protected.iter().any(|(p, _)| *p == Some(b)));
+        if !duplicate {
+            self.protected.push((element.bounds, handle));
         }
     }
 
@@ -296,11 +295,11 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
         let mut masks: Vec<Bounds> = Vec::new();
         self.protected.retain_mut(|(bounds, handle)| match backend.read(handle).map(guarded) {
             Some(e) if e.sensitive || has_text(&e) => {
-                if let Some(b) = e.bounds {
-                    *bounds = b;
-                    if !masks.contains(&b) {
-                        masks.push(b);
-                    }
+                *bounds = e.bounds;
+                if let Some(b) = e.bounds
+                    && !masks.contains(&b)
+                {
+                    masks.push(b);
                 }
                 true
             }
@@ -792,6 +791,28 @@ mod tests {
         drop(p);
         let acts = out.into_inner();
         assert_eq!(acts.last().unwrap().shot.as_ref().unwrap().masks, vec![[0.1, 0.1, 0.2, 0.1]]);
+    }
+
+    #[test]
+    fn fields_hidden_at_resume_are_covered_when_they_return() {
+        let at = Some(Bounds { x: 10.0, y: 10.0, w: 20.0, h: 10.0 });
+        let fake = Fake {
+            at: vec![el(Role::TextField, "", 1), el(Role::Button, "Save", 1)],
+            field: RefCell::new(Element { value: Some(String::new()), bounds: at, ..el(Role::TextField, "Note", 1) }),
+            ..Fake::default()
+        };
+        let raws = vec![Raw::Pause(true, None), Raw::Pause(false, None), down(1.0), down(1.0)];
+        let acts = run(&fake, Box::new(|_, _| false), raws, |i| match i {
+            0 => {
+                let mut f = fake.field.borrow_mut();
+                f.value = Some("private".into());
+                f.bounds = None;
+            }
+            2 => fake.field.borrow_mut().bounds = at,
+            _ => {}
+        });
+        let counts: Vec<_> = acts.iter().map(|a| a.shot.as_ref().map_or(0, |s| s.masks.len())).collect();
+        assert_eq!(counts, vec![0, 1]);
     }
 
     #[test]

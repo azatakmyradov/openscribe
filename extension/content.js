@@ -151,10 +151,21 @@
   const real = (e) => (e.composedPath ? e.composedPath()[0] : e.target);
   const editHost = (el) => (el instanceof HTMLElement && el.isContentEditable ? el.closest('[contenteditable]:not([contenteditable=false])') || el : null);
 
-  const firstEdit = new WeakMap();
-  const lastSent = new WeakMap();
-  const focusValue = new WeakMap();
-  const editing = new WeakMap();
+  let firstEdit = new WeakMap();
+  let lastSent = new WeakMap();
+  let focusValue = new WeakMap();
+  let editing = new WeakMap();
+
+  function reset() {
+    firstEdit = new WeakMap();
+    lastSent = new WeakMap();
+    focusValue = new WeakMap();
+    editing = new WeakMap();
+    const active = deepActive();
+    const host = editHost(active);
+    if (host) editing.set(host, host.innerText);
+    else if (active && isTextField(active)) focusValue.set(active, active.value);
+  }
   const hooked = new WeakSet();
   const since = (el) => {
     const at = firstEdit.get(el);
@@ -265,6 +276,7 @@
     if (!e.isTrusted || e.key !== 'Enter' || e.isComposing) return;
     const el = real(e);
     if (el.tagName !== 'INPUT' || !isTextField(el)) return;
+    if (firstEdit.has(el)) sendEdit(el);
     setTimeout(() => send('key', el, { key: 'Enter' }), 0);
   }
 
@@ -273,6 +285,11 @@
   }
 
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+    if (msg?.type === 'reset') {
+      reset();
+      reply({ ok: true });
+      return;
+    }
     if (msg?.type === 'flush') {
       const event = pendingHere();
       reply({ events: event ? [event] : [] });
