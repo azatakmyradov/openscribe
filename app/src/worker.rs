@@ -189,11 +189,17 @@ fn run(data: PathBuf, inbox: Inbox, rx: Receiver<Cmd>) {
             Cmd::Record => {}
             Cmd::Pause(paused) => {
                 if let Some(session) = &desktop {
-                    sessions.set_paused(paused);
-                    if session.set_paused(paused) {
+                    if paused {
+                        sessions.set_paused(true);
+                    }
+                    let acknowledged = session.set_paused(paused);
+                    if !paused && acknowledged {
+                        sessions.set_paused(false);
+                    }
+                    if acknowledged {
                         inbox.push(Msg::Desktop(Desktop::Recording { guide: session.guide.clone(), paused }));
                     } else {
-                        inbox.push(Msg::Error(format!("Recording didn't {} in time. Try again.", if paused { "pause" } else { "resume" })));
+                        inbox.push(Msg::Error(format!("Desktop capture stopped responding, so recording couldn't {}. Stop and start again.", if paused { "pause" } else { "resume" })));
                     }
                 }
             }

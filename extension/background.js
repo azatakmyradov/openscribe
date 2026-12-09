@@ -68,7 +68,8 @@ async function screenshot(rec, windowId, at, url) {
   lastShot = Date.now();
   try {
     const shot = await chrome.tabs.captureVisibleTab(windowId, { format: 'jpeg', quality: 88 });
-    return (await frontmost(rec, windowId, url)) ? { data: shot, at: lastShot } : null;
+    const end = Date.now();
+    return (await frontmost(rec, windowId, url)) ? { data: shot, start: lastShot, end } : null;
   } catch (e) {
     console.warn('OpenScribe: no screenshot', e);
     return null;
@@ -82,7 +83,7 @@ async function inject(tabId) {
 async function sendStep(rec, event, windowId) {
   const { at = Date.now(), ...step } = event;
   const shot = step.masks === undefined ? null : await screenshot(rec, windowId, at, step.url);
-  const saved = await api(`/v1/sessions/${rec.guideId}/steps`, { ...step, at, screenshot: shot?.data, shot_at: shot?.at, masks: shot ? step.masks : [] });
+  const saved = await api(`/v1/sessions/${rec.guideId}/steps`, { ...step, at, screenshot: shot?.data, shot_start: shot?.start, shot_end: shot?.end, masks: shot ? step.masks : [] });
   if (!saved.paused) await update(rec.guideId, (r) => ({ ...r, steps: r.steps + 1 }));
 }
 
@@ -146,12 +147,13 @@ chrome.tabs.onUpdated.addListener(async (tabId, info) => {
   if (!rec || rec.tabId !== tabId) return;
   if (info.status === 'loading') await setInjected(rec.guideId, false);
   if (info.status === 'complete') {
+    const before = await chrome.tabs.get(tabId).catch(() => null);
     const ok = await inject(tabId).then(
       () => true,
       (e) => console.warn('OpenScribe: cannot record this page', e),
     );
     const now = await chrome.tabs.get(tabId).catch(() => null);
-    if (ok && now?.status === 'complete') await setInjected(rec.guideId, true);
+    if (ok && now?.status === 'complete' && now.url === before?.url) await setInjected(rec.guideId, true);
   }
 });
 

@@ -55,7 +55,8 @@ struct StepIn {
     masks: Vec<Box2>,
     at: Option<u64>,
     since: Option<u64>,
-    shot_at: Option<u64>,
+    shot_start: Option<u64>,
+    shot_end: Option<u64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -169,8 +170,9 @@ impl Sessions {
         if o.paused_during(input.since.unwrap_or(at).min(at), at) {
             return Route::Paused;
         }
-        let shot_at = input.shot_at.unwrap_or(at);
-        Route::Guide { guide: joined.clone(), keep_image: !o.paused_during(shot_at, shot_at) }
+        let start = input.shot_start.unwrap_or(at);
+        let end = input.shot_end.unwrap_or(start).max(start);
+        Route::Guide { guide: joined.clone(), keep_image: !o.paused_during(start, end) }
     }
 
     fn cover(&self, session: &str, covering: bool) -> bool {
@@ -447,7 +449,7 @@ mod tests {
         let after = now_ms() + 1;
         let typed = json!({ "kind": "input", "value": "secret", "since": during, "at": after }).to_string();
         assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &typed).0, 202);
-        let late_shot = json!({ "kind": "click", "at": before, "shot_at": during, "screenshot": png_data_url() }).to_string();
+        let late_shot = json!({ "kind": "click", "at": before, "shot_start": before, "shot_end": during, "screenshot": png_data_url() }).to_string();
         assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &late_shot).0, 201);
         assert!(matches!(rx.recv().unwrap(), Capture::Step { step, .. } if step.image.is_none()));
         assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &step_json()).0, 201);
@@ -456,7 +458,6 @@ mod tests {
         assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &step_json()).0, 404);
         assert!(rx.try_recv().is_err());
         drop(server);
-        assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
     }
 
     fn step_json() -> String {

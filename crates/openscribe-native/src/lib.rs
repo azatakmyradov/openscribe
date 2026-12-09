@@ -74,7 +74,6 @@ pub enum Raw {
 
 const STALE: Duration = Duration::from_secs(1);
 const FOCUS_SETTLE: Duration = Duration::from_millis(120);
-const PAUSE_ACK: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shot {
@@ -173,7 +172,7 @@ impl Recorder {
     pub fn set_paused(&self, paused: bool) -> bool {
         let Some(tx) = &self.tx else { return false };
         let (ack, reached) = mpsc::channel();
-        tx.send(Raw::Pause(paused, Some(ack))).is_ok() && reached.recv_timeout(PAUSE_ACK).is_ok()
+        tx.send(Raw::Pause(paused, Some(ack))).is_ok() && reached.recv().is_ok()
     }
 }
 

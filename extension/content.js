@@ -132,6 +132,14 @@
   );
 
   document.addEventListener(
+    'focusout',
+    (e) => {
+      if (isTextField(e.target) && !editHost(e.target)) firstEdit.delete(e.target);
+    },
+    true,
+  );
+
+  document.addEventListener(
     'change',
     (e) => {
       if (!e.isTrusted) return;
