@@ -359,11 +359,21 @@ impl App {
     }
 
     pub fn update_guide(&mut self, id: &str, f: impl FnOnce(&mut Guide)) {
-        if let Some(g) = self.lib.guide_mut(id) {
-            f(g);
-            g.updated = now();
-            let g = g.clone();
-            self.send(Cmd::SaveGuide(g));
+        let Some(g) = self.lib.guide_mut(id) else { return };
+        let before = g.clone();
+        f(g);
+        if *g == before {
+            return;
+        }
+        g.updated = now();
+        let g = g.clone();
+        self.send(Cmd::SaveGuide(g));
+        let approved: Vec<Id> = self.lib.sops_using(id).into_iter().filter(|s| s.status == SopStatus::Approved).map(|s| s.id.clone()).collect();
+        for sid in &approved {
+            self.update_sop(sid, |s| sop::set_status(s, SopStatus::Draft));
+        }
+        if !approved.is_empty() {
+            self.notify("Back to draft", Some("An approved SOP uses this guide, so it needs approving again.".into()));
         }
     }
 
@@ -775,7 +785,10 @@ impl App {
                 }
                 self.notify("Recording", Some(format!("Capturing “{title}”")));
             }
-            Capture::Step { guide, step } => self.update_guide(&guide, |g| g.steps.push(step)),
+            Capture::Step { guide, step } => self.update_guide(&guide, |g| {
+                let at = step.at.and_then(|t| g.steps.iter().position(|s| s.at.is_some_and(|a| a > t)));
+                g.steps.insert(at.unwrap_or(g.steps.len()), step);
+            }),
             Capture::Finished { guide } => {
                 let mut n = 0;
                 self.update_guide(&guide, |g| {

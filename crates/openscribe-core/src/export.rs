@@ -1,4 +1,4 @@
-use std::io::Cursor;
+use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
@@ -344,34 +344,49 @@ fn to_html(doc: &Doc) -> String {
     h
 }
 
-fn free_base(out_dir: &Path, base: &str, ext: &str) -> String {
-    let taken = |b: &str| out_dir.join(format!("{b}.{ext}")).exists() || out_dir.join(format!("{b}-images")).exists();
-    (1..).map(|n| if n == 1 { base.to_string() } else { format!("{base}-{n}") }).find(|b| !taken(b)).unwrap_or_else(|| base.to_string())
+fn reserve(out_dir: &Path, base: &str, ext: &str, with_images: bool) -> Result<(String, std::fs::File)> {
+    std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
+    for n in 1..1000 {
+        let name = if n == 1 { base.to_string() } else { format!("{base}-{n}") };
+        let path = out_dir.join(format!("{name}.{ext}"));
+        let file = match std::fs::File::create_new(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        };
+        if with_images {
+            match std::fs::create_dir(out_dir.join(format!("{name}-images"))) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    drop(file);
+                    let _ = std::fs::remove_file(&path);
+                    continue;
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        return Ok((name, file));
+    }
+    Err(format!("no free name for {base}.{ext}"))
 }
 
 fn write_markdown(doc: &Doc, out_dir: &Path) -> Result<PathBuf> {
-    let base = &free_base(out_dir, &doc.base, "md");
-    let image_dir = format!("{base}-images");
     let mut images = Vec::new();
+    let has_images = doc.blocks.iter().any(|b| matches!(b, Block::Step { image: Some(_), .. }));
+    let (base, mut file) = reserve(out_dir, &doc.base, "md", has_images)?;
+    let image_dir = format!("{base}-images");
     let md = to_markdown(doc, &image_dir, &mut images);
-    std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
-    if !images.is_empty() {
-        let dir = out_dir.join(&image_dir);
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        for (name, bytes) in images {
-            std::fs::write(dir.join(name), bytes).map_err(|e| e.to_string())?;
-        }
+    for (name, bytes) in images {
+        std::fs::write(out_dir.join(&image_dir).join(name), bytes).map_err(|e| e.to_string())?;
     }
-    let path = out_dir.join(format!("{base}.md"));
-    std::fs::write(&path, md).map_err(|e| e.to_string())?;
-    Ok(path)
+    file.write_all(md.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(out_dir.join(format!("{base}.md")))
 }
 
 fn write_html(doc: &Doc, out_dir: &Path) -> Result<PathBuf> {
-    std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
-    let path = out_dir.join(format!("{}.html", free_base(out_dir, &doc.base, "html")));
-    std::fs::write(&path, to_html(doc)).map_err(|e| e.to_string())?;
-    Ok(path)
+    let (base, mut file) = reserve(out_dir, &doc.base, "html", false)?;
+    file.write_all(to_html(doc).as_bytes()).map_err(|e| e.to_string())?;
+    Ok(out_dir.join(format!("{base}.html")))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

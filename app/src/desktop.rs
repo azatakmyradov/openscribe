@@ -74,7 +74,8 @@ pub fn event(action: &Action) -> Event {
         Role::MenuItem => ("", "menuitem", ""),
         Role::ListItem => ("", "option", ""),
         Role::ComboBox => ("select", "", ""),
-        Role::TextField if e.sensitive => ("input", "textbox", "password"),
+        Role::TextField if e.sensitive && e.name.to_lowercase().contains("pass") => ("input", "textbox", "password"),
+        Role::TextField if action.kind == Kind::Input && e.value.is_none() && !e.sensitive => ("input", "textbox", "multiline"),
         Role::TextField => ("input", "textbox", "text"),
         Role::TextArea => ("textarea", "textbox", "multiline"),
         Role::Other => ("", "", ""),
@@ -94,15 +95,18 @@ pub fn event(action: &Action) -> Event {
 }
 
 pub fn step(media: &Path, action: &Action) -> Result<Step, String> {
-    let shot = action.shot.as_ref();
+    let target = action.shot.as_ref().and_then(|s| s.target).map(|[x, y, w, h]| Rect { x, y, w, h });
+    let private = action.element.sensitive && action.element.role.is_text();
+    let shot = action.shot.as_ref().filter(|_| !private || target.is_some());
     make_step(
         media,
         StepParts {
             event: &event(action),
             image: shot.map(|s| s.jpeg.as_slice()),
             click: shot.and_then(|s| s.click),
-            target: shot.and_then(|s| s.target).map(|[x, y, w, h]| Rect { x, y, w, h }),
-            redactions: Vec::new(),
+            target,
+            redactions: if private { target.into_iter().collect() } else { Vec::new() },
+            at: Some(action.at),
         },
     )
 }
@@ -114,7 +118,7 @@ mod tests {
     use super::*;
 
     fn action(kind: Kind, role: Role, name: &str) -> Action {
-        Action { kind, element: Element { role, name: name.into(), ..Element::default() }, key: None, app: "Ledger".into(), shot: None }
+        Action { at: 1, kind, element: Element { role, name: name.into(), ..Element::default() }, key: None, app: "Ledger".into(), shot: None }
     }
 
     #[test]
@@ -130,6 +134,10 @@ mod tests {
         secret.element.sensitive = true;
         assert_eq!(text(&secret), "Enter your password into **Password**");
         assert_eq!(text(&action(Kind::Input, Role::TextArea, "Notes")), "Type in **Notes**");
+        assert_eq!(text(&action(Kind::Input, Role::TextField, "Note")), "Type in **Note**");
+        let mut card = action(Kind::Input, Role::TextField, "Card number");
+        card.element.sensitive = true;
+        assert_eq!(text(&card), "Enter your details into **Card number**");
         let mut key = action(Kind::Key, Role::Other, "");
         key.key = Some("Ctrl+S".into());
         assert_eq!(text(&key), "Press **Ctrl+S**");
@@ -146,5 +154,17 @@ mod tests {
         assert_eq!(s.click, Some((0.25, 0.5)));
         assert_eq!(s.target, Some(Rect { x: 0.1, y: 0.2, w: 0.3, h: 0.1 }));
         assert!(dir.path().join(s.image.unwrap()).exists());
+
+        let mut card = action(Kind::Input, Role::TextField, "Card number");
+        card.element.sensitive = true;
+        let mut white = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(40, 40, image::Rgb([255, 255, 255])).write_to(&mut white, image::ImageFormat::Jpeg).unwrap();
+        card.shot = Some(Shot { jpeg: white.into_inner(), click: None, target: Some([0.25, 0.25, 0.5, 0.5]) });
+        let s = step(dir.path(), &card).unwrap();
+        let stored = image::open(dir.path().join(s.image.unwrap())).unwrap().to_rgb8();
+        assert!(stored.get_pixel(20, 20).0.iter().all(|c| *c < 120));
+        assert!(stored.get_pixel(2, 2).0.iter().all(|c| *c > 200));
+        card.shot.as_mut().unwrap().target = None;
+        assert!(step(dir.path(), &card).unwrap().image.is_none());
     }
 }

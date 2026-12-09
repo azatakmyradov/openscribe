@@ -94,7 +94,8 @@ try {
   ]);
   assert.ok(!JSON.stringify(g).includes('hunter2'), 'the password never reaches the app');
   assert.ok(g.steps.every((s) => s.image), 'every step has a screenshot');
-  assert.deepEqual(g.steps.map((s) => s.redactions.length), [0, 0, 0, 0, 1, 1, 1], 'the filled password field is masked in every later screenshot');
+  assert.deepEqual(g.steps.map((s) => s.redactions.length), [2, 2, 2, 2, 3, 3, 3], 'framed card field, opaque frame and (once filled) the password field are masked');
+  assert.ok(!JSON.stringify(g).includes('4111'), 'the framed card number never reaches the app');
   for (const s of g.steps) assert.ok(existsSync(join(data, 'media', s.image)), `${s.image} saved`);
   console.log(`media: ${g.steps.map((s) => s.image).join(' ')}`);
   console.log('e2e: ok');

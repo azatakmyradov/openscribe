@@ -61,12 +61,27 @@
     return { x: r.left, y: r.top, w: r.width, h: r.height };
   }
 
-  function masks() {
-    const out = [];
-    for (const el of document.querySelectorAll('input,textarea')) {
+  const visible = (r) => r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < window.innerHeight && r.left < window.innerWidth;
+
+  function masks(doc = document, dx = 0, dy = 0, out = []) {
+    for (const el of doc.querySelectorAll('input,textarea')) {
       if (!isSensitive(el) || !el.value) continue;
       const r = el.getBoundingClientRect();
-      if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < window.innerHeight && r.left < window.innerWidth) out.push(box(el));
+      const at = { left: r.left + dx, top: r.top + dy, right: r.right + dx, bottom: r.bottom + dy, width: r.width, height: r.height };
+      if (visible(at)) out.push({ x: at.left, y: at.top, w: at.width, h: at.height });
+    }
+    for (const frame of doc.querySelectorAll('iframe,frame')) {
+      const r = frame.getBoundingClientRect();
+      const at = { left: r.left + dx, top: r.top + dy, right: r.right + dx, bottom: r.bottom + dy, width: r.width, height: r.height };
+      if (!visible(at)) continue;
+      let inner = null;
+      try {
+        inner = frame.contentDocument;
+      } catch {
+        inner = null;
+      }
+      if (inner) masks(inner, at.left + frame.clientLeft, at.top + frame.clientTop, out);
+      else out.push({ x: at.left, y: at.top, w: at.width, h: at.height });
     }
     return out;
   }

@@ -96,7 +96,10 @@ struct Session {
     joined: Option<Id>,
     covering: bool,
     seen: std::time::Instant,
+    closing: Option<u64>,
 }
+
+const DRAIN_MS: u64 = 3000;
 
 const COVER_TTL: std::time::Duration = std::time::Duration::from_secs(90);
 
@@ -135,8 +138,12 @@ impl Sessions {
 
     pub fn attach_to(&self, guide: Option<Id>) {
         let mut o = self.lock();
+        let now = now_ms();
+        o.sessions.retain(|_, s| s.closing.is_none_or(|c| now.saturating_sub(c) <= DRAIN_MS));
         if guide.is_none() {
-            o.sessions.retain(|_, s| s.joined.is_none());
+            for s in o.sessions.values_mut().filter(|s| s.joined.is_some()) {
+                s.closing.get_or_insert(now);
+            }
         }
         o.attach = guide;
         o.pauses.clear();
@@ -154,14 +161,14 @@ impl Sessions {
     }
 
     pub fn covering(&self) -> bool {
-        self.lock().sessions.values().any(|s| s.covering && s.seen.elapsed() < COVER_TTL)
+        self.lock().sessions.values().any(|s| s.joined.is_some() && s.closing.is_none() && s.covering && s.seen.elapsed() < COVER_TTL)
     }
 
     fn open(&self) -> (Id, Option<Id>) {
         let mut o = self.lock();
         let session = new_id();
         let joined = o.attach.clone();
-        o.sessions.insert(session.clone(), Session { joined: joined.clone(), covering: true, seen: std::time::Instant::now() });
+        o.sessions.insert(session.clone(), Session { joined: joined.clone(), covering: true, seen: std::time::Instant::now(), closing: None });
         (session, joined)
     }
 
@@ -169,9 +176,18 @@ impl Sessions {
         let mut o = self.lock();
         let Some(open) = o.sessions.get_mut(session) else { return Route::Missing };
         open.seen = std::time::Instant::now();
-        let joined = open.joined.clone();
+        let (joined, closing) = (open.joined.clone(), open.closing);
         let Some(joined) = joined else { return Route::Guide { guide: session.to_string(), keep_image: true } };
         let at = input.at.unwrap_or_else(now_ms);
+        if let Some(stopped) = closing {
+            if now_ms().saturating_sub(stopped) > DRAIN_MS {
+                o.sessions.remove(session);
+                return Route::Missing;
+            }
+            if at >= stopped {
+                return Route::Missing;
+            }
+        }
         if o.paused_during(input.since.unwrap_or(at).min(at), at) {
             return Route::Paused;
         }
@@ -329,10 +345,12 @@ pub struct StepParts<'a> {
     pub click: Option<(f32, f32)>,
     pub target: Option<Rect>,
     pub redactions: Vec<Rect>,
+    pub at: Option<u64>,
 }
 
 pub fn make_step(media: &Path, parts: StepParts) -> Result<Step, String> {
     let mut step = Step::new(StepKind::Action, describe::describe(parts.event));
+    step.at = parts.at;
     if !parts.event.url.is_empty() {
         step.url = Some(parts.event.url.clone());
     }
@@ -378,6 +396,7 @@ fn build_step(ctx: &Ctx, input: StepIn) -> Result<Step, String> {
             click: vp.zip(input.point).map(|(v, p)| (p.x / v.w, p.y / v.h)),
             target: input.rect.and_then(frac),
             redactions: input.masks.into_iter().filter_map(frac).collect(),
+            at: input.at,
         },
     )
 }
@@ -448,9 +467,8 @@ mod tests {
         let stored = image::open(dir.path().join(step.image.as_ref().unwrap())).unwrap().to_rgba8();
         assert_eq!(stored.get_pixel(0, 0).0, [82, 82, 91, 255]);
         assert_eq!(stored.get_pixel(3, 3).0, [1, 2, 3, 255]);
-        assert!(sessions.covering());
-        assert_eq!(http(port, "POST", &format!("/v1/sessions/{id}/cover"), Some("secret"), r#"{"covering":false}"#).0, 200);
         assert!(!sessions.covering());
+        assert_eq!(http(port, "POST", &format!("/v1/sessions/{id}/cover"), Some("secret"), r#"{"covering":false}"#).0, 200);
         assert!(dir.path().join(step.image.unwrap()).exists());
 
         let bad = json!({ "kind": "click", "screenshot": "data:text/html;base64,PGI+" });
@@ -467,6 +485,7 @@ mod tests {
         sessions.attach_to(Some("desktop".into()));
         let (_, res) = http(port, "POST", "/v1/sessions", Some("secret"), "{}");
         let joined = res["guide_id"].as_str().unwrap().to_string();
+        assert!(sessions.covering());
         assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &step_json()).0, 201);
         assert!(matches!(rx.recv().unwrap(), Capture::Step { guide, .. } if guide == "desktop"));
         let before = now_ms() - 1;
@@ -486,7 +505,12 @@ mod tests {
         assert!(matches!(rx.recv().unwrap(), Capture::Step { step, .. } if step.image.is_none()));
         assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &step_json()).0, 201);
         assert!(matches!(rx.recv().unwrap(), Capture::Step { guide, .. } if guide == "desktop"));
+        let before_stop = now_ms();
+        std::thread::sleep(std::time::Duration::from_millis(5));
         sessions.attach_to(None);
+        assert!(!sessions.covering());
+        assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &json!({ "kind": "key", "at": before_stop }).to_string()).0, 201);
+        assert!(matches!(rx.recv().unwrap(), Capture::Step { step, .. } if step.at == Some(before_stop)));
         assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &step_json()).0, 404);
         assert!(rx.try_recv().is_err());
         drop(server);

@@ -118,6 +118,8 @@ pub struct Step {
     pub target: Option<Rect>,
     pub redactions: Vec<Rect>,
     pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
 }
 
 impl Step {
@@ -131,6 +133,7 @@ impl Step {
             target: None,
             redactions: Vec::new(),
             url: None,
+            at: None,
         }
     }
 }

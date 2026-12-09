@@ -161,3 +161,33 @@ fn desktop_recordings_take_the_first_apps_name() {
     s.handle(Msg::Desktop(Desktop::Idle));
     assert_eq!(s.recording(), None);
 }
+
+#[test]
+fn captured_steps_land_in_the_order_they_happened() {
+    let (mut s, _rx) = app();
+    let g = Guide::new("Mixed");
+    let id = g.id.clone();
+    s.handle(Msg::Capture(Capture::Started(g)));
+    for (text, at) in [("first", 10), ("third", 30), ("second", 20)] {
+        let mut step = Step::new(StepKind::Action, text);
+        step.at = Some(at);
+        s.handle(Msg::Capture(Capture::Step { guide: id.clone(), step }));
+    }
+    let texts: Vec<_> = s.lib.guide(&id).unwrap().steps.iter().map(|x| x.text.as_str()).collect();
+    assert_eq!(texts, ["first", "second", "third"]);
+}
+
+#[test]
+fn editing_a_guide_reopens_the_approved_sops_that_use_it() {
+    let (mut s, _rx) = app();
+    s.new_guide();
+    let Screen::Guide(guide) = s.screen.clone() else { panic!("new guide not opened") };
+    s.cancel_edit();
+    s.open_new_sop(vec![guide.clone()]);
+    s.create_sop();
+    let Screen::Sop(sop) = s.screen.clone() else { panic!("SOP not opened") };
+    s.set_sop_status(&sop, SopStatus::Approved);
+    s.update_guide(&guide, |g| g.steps[0].text = "Click **Send**".into());
+    let sop = s.lib.sop(&sop).unwrap();
+    assert_eq!((sop.status, sop.version.as_str()), (SopStatus::Draft, "1.1"));
+}

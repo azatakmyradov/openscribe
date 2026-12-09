@@ -25,8 +25,10 @@ impl Store {
     pub fn open(dir: &Path) -> Result<Store> {
         std::fs::create_dir_all(dir.join("media")).map_err(err)?;
         let lock = std::fs::File::options().create(true).truncate(false).write(true).open(dir.join("library.lock")).map_err(err)?;
-        if lock.try_lock().is_err() {
-            return Err("OpenScribe is already open with this library. Switch to that window instead.".into());
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return Err("OpenScribe is already open with this library. Switch to that window instead.".into()),
+            Err(std::fs::TryLockError::Error(e)) => return Err(format!("Couldn't lock the library: {e}")),
         }
         let conn = Connection::open(dir.join("library.db")).map_err(err)?;
         conn.pragma_update(None, "journal_mode", "WAL").map_err(err)?;

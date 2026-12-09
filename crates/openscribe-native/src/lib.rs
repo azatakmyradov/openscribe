@@ -91,6 +91,7 @@ pub enum Kind {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Action {
+    pub at: u64,
     pub kind: Kind,
     pub element: Element,
     pub key: Option<String>,
@@ -135,7 +136,15 @@ fn guarded(mut element: Element) -> Element {
     if element.role.is_text() && looks_sensitive(&element.name) {
         element.sensitive = true;
     }
+    if element.role == Role::TextField && element.value.as_deref().is_some_and(|v| v.contains('\n')) {
+        element.role = Role::TextArea;
+    }
     element
+}
+
+fn wall_ms(at: Instant) -> u64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    now.saturating_sub(at.elapsed().as_millis() as u64)
 }
 
 pub(crate) trait Backend {
@@ -213,13 +222,14 @@ struct Pipeline<'a, B: Backend, F: Fn(Action)> {
     own: u32,
     names: HashMap<u32, String>,
     editing: Option<(Element, B::Handle)>,
+    scrubbed: bool,
     paused: bool,
     ignore: Vec<String>,
 }
 
 impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
     fn new(backend: &'a B, skip: Skip, sink: F) -> Self {
-        Pipeline { backend, skip, sink, own: std::process::id(), names: HashMap::new(), editing: None, paused: false, ignore: Vec::new() }
+        Pipeline { backend, skip, sink, own: std::process::id(), names: HashMap::new(), editing: None, scrubbed: false, paused: false, ignore: Vec::new() }
     }
 
     fn ignoring(mut self, ignore: Vec<String>) -> Self {
@@ -227,12 +237,13 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
         self
     }
 
-    fn baseline(&mut self) {
+    fn baseline(&mut self, scrub: bool) {
         self.editing = self.backend.focused().map(|(e, h)| (guarded(e), h)).filter(|(e, _)| e.role.is_text() && e.pid != self.own);
+        self.scrubbed = scrub;
     }
 
     fn run(mut self, rx: mpsc::Receiver<Raw>) {
-        self.baseline();
+        self.baseline(true);
         for raw in rx {
             self.handle(raw);
         }
@@ -258,7 +269,7 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
                 self.editing = None;
                 self.paused = paused;
                 if !paused {
-                    self.baseline();
+                    self.baseline(true);
                 }
                 if let Some(ack) = ack {
                     let _ = ack.send(());
@@ -277,6 +288,7 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
                         if element.role.is_text() {
                             if self.allowed(element.pid).is_some() {
                                 self.editing = Some((element, handle));
+                                self.scrubbed = false;
                             }
                             return;
                         }
@@ -289,12 +301,12 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
                 };
                 let Some(app) = self.allowed(element.pid) else { return };
                 let shot = if at.elapsed() < STALE { self.backend.capture(x, y, element.bounds) } else { None };
-                (self.sink)(Action { kind: Kind::Click, element, key: None, app, shot });
+                (self.sink)(Action { at: wall_ms(at), kind: Kind::Click, element, key: None, app, shot });
             }
             Raw::Key(Key::Tab) => {
                 self.flush(false);
                 std::thread::sleep(FOCUS_SETTLE);
-                self.baseline();
+                self.baseline(false);
             }
             Raw::Key(Key::Enter) => {
                 let single_line = self.editing.as_ref().is_some_and(|(e, _)| e.role == Role::TextField);
@@ -304,7 +316,7 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
                 {
                     let element = Element { value: None, ..element };
                     let shot = self.shot_of(&element);
-                    (self.sink)(Action { kind: Kind::Key, element, key: Some("Enter".into()), app, shot });
+                    (self.sink)(Action { at: wall_ms(Instant::now()), kind: Kind::Key, element, key: Some("Enter".into()), app, shot });
                 }
             }
             Raw::Key(Key::Combo(combo)) if self.ignore.contains(&combo) => {}
@@ -314,7 +326,7 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
                 let element = Element { value: None, ..guarded(element) };
                 let Some(app) = self.allowed(element.pid) else { return };
                 let shot = self.shot_of(&element);
-                (self.sink)(Action { kind: Kind::Key, element, key: Some(combo), app, shot });
+                (self.sink)(Action { at: wall_ms(Instant::now()), kind: Kind::Key, element, key: Some(combo), app, shot });
             }
         }
     }
@@ -331,10 +343,10 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
         if typed && let Some(app) = self.allowed(now.pid) {
             let shot = self.shot_of(&now);
             let mut element = now.clone();
-            if element.sensitive || element.role == Role::TextArea {
+            if element.sensitive || element.role == Role::TextArea || self.scrubbed {
                 element.value = None;
             }
-            (self.sink)(Action { kind: Kind::Input, element, key: None, app, shot });
+            (self.sink)(Action { at: wall_ms(Instant::now()), kind: Kind::Input, element, key: None, app, shot });
         }
         if keep {
             self.editing = Some((now.clone(), handle));
@@ -485,6 +497,24 @@ mod tests {
         });
         let got: Vec<_> = acts.iter().map(|a| (a.kind, a.element.name.as_str())).collect();
         assert_eq!(got, vec![(Kind::Click, "Save")]);
+    }
+
+    #[test]
+    fn text_from_before_resume_never_lands() {
+        let fake = Fake {
+            at: vec![el(Role::TextField, "", 1), el(Role::Button, "Save", 1)],
+            field: RefCell::new(Element { value: Some(String::new()), ..el(Role::TextField, "Note", 1) }),
+            ..Fake::default()
+        };
+        let raws = vec![Raw::Pause(true, None), Raw::Pause(false, None), down(1.0)];
+        let acts = run(&fake, Box::new(|_, _| false), raws, |i| match i {
+            0 => fake.field.borrow_mut().value = Some("private".into()),
+            1 => fake.field.borrow_mut().value = Some("private and more".into()),
+            _ => {}
+        });
+        let got: Vec<_> = acts.iter().map(|a| (a.kind, a.element.value.clone())).collect();
+        assert_eq!(got, vec![(Kind::Input, None), (Kind::Click, None)]);
+        assert!(acts.iter().all(|a| a.at > 0));
     }
 
     #[test]
