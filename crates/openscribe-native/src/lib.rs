@@ -366,10 +366,12 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
                     self.touched_in_pause(focused);
                 }
             }
-            Raw::Key(Key::Tab, _) if self.paused => {
+            Raw::Key(_, _) if self.paused => {
+                let before = self.backend.focused();
+                self.touched_in_pause(before);
                 std::thread::sleep(FOCUS_SETTLE);
-                let found = self.backend.focused();
-                self.touched_in_pause(found);
+                let after = self.backend.focused();
+                self.touched_in_pause(after);
             }
             _ if self.paused => {}
             Raw::Down { x, y, at } => {
@@ -813,6 +815,23 @@ mod tests {
         });
         let counts: Vec<_> = acts.iter().map(|a| a.shot.as_ref().map_or(0, |s| s.masks.len())).collect();
         assert_eq!(counts, vec![0, 1]);
+    }
+
+    #[test]
+    fn fields_opened_and_left_by_keyboard_during_a_pause_are_covered() {
+        let field = |name: &str| Element { value: Some(String::new()), bounds: Some(Bounds { x: 10.0, y: 10.0, w: 20.0, h: 10.0 }), ..el(Role::TextField, name, 1) };
+        let form = Form { fields: RefCell::new(vec![field("Find")]), focus: std::cell::Cell::new(None) };
+        let out = RefCell::new(Vec::new());
+        let mut p = Pipeline::new(&form, Box::new(|_, _| false), |a| out.borrow_mut().push(a));
+        p.handle(Raw::Pause(true, None));
+        form.focus.set(Some(0));
+        form.fields.borrow_mut()[0].value = Some("private".into());
+        p.handle(Raw::Key(Key::Tab, Instant::now()));
+        form.focus.set(None);
+        p.handle(Raw::Pause(false, None));
+        p.handle(Raw::Down { x: 5.0, y: 0.0, at: Instant::now() });
+        drop(p);
+        assert_eq!(out.into_inner()[0].shot.as_ref().unwrap().masks, vec![[0.1, 0.1, 0.2, 0.1]]);
     }
 
     #[test]

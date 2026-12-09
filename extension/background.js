@@ -101,20 +101,37 @@ async function pendingEdits(tabId, skipFrame) {
 }
 
 async function claimEdits(rec, event, windowId, frameId) {
-  const wait = (event.at || Date.now()) + CROSS_FRAME_MS - Date.now();
+  const frames = (await chrome.webNavigation.getAllFrames({ tabId: rec.tabId }).catch(() => null)) || [];
+  if (frames.length < 2) return 0;
+  const clickAt = event.at || Date.now();
+  const wait = clickAt + CROSS_FRAME_MS - Date.now();
   if (wait > 0) await sleep(wait);
+  const edits = [];
   for (const item of [...held]) {
-    if (item.frameId === frameId) continue;
+    const editAt = item.event.since ?? item.event.at ?? 0;
+    if (item.frameId === frameId || editAt > clickAt) continue;
     held.delete(item);
-    await sendStep(rec, item.event, windowId, item.frameId);
+    edits.push([item.event, item.frameId]);
   }
-  for (const edit of await pendingEdits(rec.tabId, frameId)) await sendStep(rec, edit, windowId);
+  for (const edit of await pendingEdits(rec.tabId, frameId)) edits.push([edit, undefined]);
+  for (const [edit, from] of edits) {
+    try {
+      await sendStep(rec, edit, windowId, from);
+    } catch (e) {
+      await failed(rec, e);
+    }
+  }
+  return edits.length;
 }
 
 async function sendStep(rec, event, windowId, frameId) {
-  if (event.kind === 'click') await claimEdits(rec, event, windowId, frameId);
   const { at = Date.now(), ...step } = event;
   const shot = await screenshot(rec, windowId, at, step.url);
+  if (event.kind === 'click' && (await claimEdits(rec, event, windowId, frameId)) && shot) {
+    const later = await pageMasks(rec.tabId);
+    const seen = new Set(shot.masks.map((m) => JSON.stringify(m)));
+    for (const m of later?.masks || []) if (!seen.has(JSON.stringify(m))) shot.masks.push(m);
+  }
   const body = { ...step, at, screenshot: shot?.data, shot_start: shot?.start, shot_end: shot?.end, masks: shot ? shot.masks : [] };
   if (shot && step.viewport && (step.viewport.w !== shot.viewport.w || step.viewport.h !== shot.viewport.h)) {
     body.point = undefined;
@@ -122,8 +139,8 @@ async function sendStep(rec, event, windowId, frameId) {
   }
   if (shot) body.viewport = shot.viewport;
   const saved = await api(`/v1/sessions/${rec.guideId}/steps`, body);
-  const key = saved.taint ? step.field || fieldKey(step.target) : null;
-  if (key) await update(rec.guideId, (r) => ({ ...r, tainted: [...new Set([...(r.tainted || []), key])] }));
+  const keys = saved.taint ? [...(step.fields || []), fieldKey(step.target)].filter(Boolean) : [];
+  if (keys.length) await update(rec.guideId, (r) => ({ ...r, tainted: [...new Set([...(r.tainted || []), ...keys])] }));
   if (!saved.paused) await update(rec.guideId, (r) => ({ ...r, steps: r.steps + 1 }));
 }
 
@@ -137,8 +154,9 @@ async function start(tabId) {
   } catch {
     throw new Error(tab.url.startsWith('file:') ? 'Allow access to file URLs for OpenScribe in chrome://extensions first' : 'Chrome doesn’t allow recording this page');
   }
-  const { guide_id } = await api('/v1/sessions', { url: tab.url, page_title: tab.title });
-  const rec = { guideId: guide_id, tabId: tab.id, windowId: tab.windowId, steps: 0, failed: 0, injected: true };
+  const { guide_id, tainted = [] } = await api('/v1/sessions', { url: tab.url, page_title: tab.title });
+  held.clear();
+  const rec = { guideId: guide_id, tabId: tab.id, windowId: tab.windowId, steps: 0, failed: 0, injected: true, tainted };
   await setRecording(rec);
   enqueue(rec, () => sendStep(rec, { kind: 'navigate', url: tab.url, page_title: tab.title }, tab.windowId));
   await chrome.alarms.create('cover', { periodInMinutes: 0.5 });

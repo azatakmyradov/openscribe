@@ -17,7 +17,7 @@ input,select{font:inherit;padding:9px 11px;border:1px solid #d4d4d8;border-radiu
 </style>
 </head>
 <body>
-<nav><b>Acme</b><a href="#" class="on">Members</a><a href="#">Billing</a><a href="#">Settings</a></nav>
+<nav><b>Acme</b><a href="#" class="on">Members</a><a href="#">Billing</a><a href="/settings" id="settings">Settings</a></nav>
 <main><div class="card">
 <h1>Members</h1><p>People who can access the Acme workspace.</p>
 <button id="invite" type="button">Invite people</button>
@@ -36,6 +36,7 @@ input,select{font:inherit;padding:9px 11px;border:1px solid #d4d4d8;border-radiu
 invite.onclick=()=>{form.hidden=false};
 form.onsubmit=(e)=>{e.preventDefault();form.hidden=true;done.hidden=false};
 const vault=document.getElementById('vault').attachShadow({mode:'open'});vault.innerHTML="<label style='font:13px system-ui'>Card on file <input autocomplete='cc-number' value='3782 822463 10005'></label> <label style='font:13px system-ui'>Coupon <input name='coupon'></label>";
+document.getElementById('settings').addEventListener('click',(e)=>{e.preventDefault();history.pushState({},'','/settings');document.title='Acme Settings';});
 </script>
 </body>
 </html>

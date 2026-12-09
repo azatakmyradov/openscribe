@@ -72,6 +72,8 @@ try {
   await sleep(700);
   await app.click('button[type=submit]', { delay: 120 });
   await sleep(1500);
+  await app.click('#settings', { delay: 120 });
+  await sleep(700);
   await app.locator('#vault input[name=coupon]').fill('SAVE20');
   await sleep(300);
 
@@ -97,6 +99,7 @@ try {
     'Type "SAVE10" into **Coupon**',
     'Click **Use this card**',
     'Click **Send invite**',
+    'Click **Settings**',
     'Type "SAVE20" into **Coupon**',
   ]);
   assert.ok(!JSON.stringify(g).includes('hunter2'), 'the password never reaches the app');
@@ -105,6 +108,7 @@ try {
   assert.ok(g.steps.every((s) => s.redactions.length >= 4), 'the frames stay masked after the form is submitted');
   assert.ok(!/4111|5555|3782/.test(JSON.stringify(g)), 'card numbers never reach the app');
   assert.ok(g.steps[7].image && !g.steps[7].click, 'a click inside a frame keeps its screenshot without a guessed position');
+  assert.ok(g.steps[9].image, 'a click that changes the address in place keeps its screenshot');
   const last = g.steps[5];
   const pixels = await app.evaluate(
     async ({ b64, boxes }) => {

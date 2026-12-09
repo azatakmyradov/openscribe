@@ -72,13 +72,16 @@
     }
   }
 
-  const fieldKey = (el, create = false) => {
+  const labelKey = (el) => {
     const t = target(el);
-    if (t.label || t.name || t.placeholder) return [t.tag, t.label, t.name, t.placeholder].join('\u001f');
+    return t.label || t.name || t.placeholder ? [t.tag, t.label, t.name, t.placeholder].join('\u001f') : null;
+  };
+  const idKey = (el, create = false) => {
     if (!el.dataset) return null;
     if (create) el.dataset.openscribeField ||= Math.random().toString(36).slice(2);
-    return el.dataset.openscribeField ? `anon\u001f${el.dataset.openscribeField}` : null;
+    return el.dataset.openscribeField ? `id\u001f${el.dataset.openscribeField}` : null;
   };
+  const fieldKeys = (el, create = false) => [idKey(el, create), labelKey(el)].filter(Boolean);
   const editableRoot = (el) => el.isContentEditable && !el.parentElement?.isContentEditable;
 
   function masks(tainted = new Set(), doc = document, dx = 0, dy = 0, out = []) {
@@ -87,7 +90,7 @@
       const filled = editableRoot(el) ? clean(el.innerText) : el.value;
       if (!filled) continue;
       const sensitive = !editableRoot(el) && isSensitive(el);
-      if (!sensitive && !tainted.has(fieldKey(el))) continue;
+      if (!sensitive && !fieldKeys(el).some((k) => tainted.has(k))) continue;
       const r = el.getBoundingClientRect();
       const at = { left: r.left + dx, top: r.top + dy, right: r.right + dx, bottom: r.bottom + dy, width: r.width, height: r.height };
       if (visible(at)) out.push({ x: at.left, y: at.top, w: at.width, h: at.height });
@@ -135,7 +138,7 @@
       page_title: document.title,
       ...extra,
     };
-    if (kind === 'input') event.field = fieldKey(el, true);
+    if (kind === 'input') event.fields = fieldKeys(el, true);
     if (!top) {
       delete event.rect;
       delete event.viewport;
@@ -196,8 +199,11 @@
     return eventFor('input', el, { value: isSensitive(el) ? '' : clean(el.value), since: started });
   }
 
+  let sending = Promise.resolve();
+
   function sendEdit(el) {
-    return post(pendingEdit(el));
+    sending = post(pendingEdit(el));
+    return sending;
   }
 
   function pendingHere() {
@@ -291,10 +297,13 @@
       return;
     }
     if (msg?.type === 'flush') {
-      const event = pendingHere();
-      reply({ events: event ? [event] : [] });
-      return;
+      sending.then(() => {
+        const event = pendingHere();
+        reply({ events: event ? [event] : [] });
+      });
+      return true;
     }
     if (top && msg?.type === 'page') reply({ masks: masks(new Set(msg.tainted || [])), viewport: { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight } });
   });
+  reset();
 })();

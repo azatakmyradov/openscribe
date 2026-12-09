@@ -55,7 +55,8 @@ struct StepIn {
     masks: Vec<Box2>,
     at: Option<u64>,
     since: Option<u64>,
-    field: Option<String>,
+    #[serde(default)]
+    fields: Vec<String>,
     shot_start: Option<u64>,
     shot_end: Option<u64>,
 }
@@ -179,6 +180,10 @@ impl Sessions {
         }
     }
 
+    fn tainted(&self) -> Vec<String> {
+        self.lock().tainted.iter().cloned().collect()
+    }
+
     pub fn settled(&self) -> bool {
         self.lock().in_flight == 0
     }
@@ -234,16 +239,16 @@ impl Sessions {
             }
         }
         let typed = input.event.kind == EventKind::Input;
-        let key = typed.then(|| input.field.clone().filter(|f| !f.is_empty()).or_else(|| field_key(&input.event.target))).flatten();
+        let keys: Vec<String> = if typed { input.fields.iter().filter(|f| !f.is_empty()).cloned().chain(field_key(&input.event.target)).collect() } else { Vec::new() };
         if o.paused_during(input.since.unwrap_or(at).min(at), at) {
-            let tainted = key.is_some();
-            o.tainted.extend(key);
+            let tainted = !keys.is_empty();
+            o.tainted.extend(keys);
             return Route::Paused { tainted };
         }
         let start = input.shot_start.unwrap_or(at);
         let end = input.shot_end.unwrap_or(start).max(start);
         let after_stop = closing.is_some_and(|stopped| end >= stopped);
-        let private = key.is_some_and(|k| o.tainted.contains(&k));
+        let private = keys.iter().any(|k| o.tainted.contains(k));
         o.in_flight += 1;
         Route::Guide { guide: joined, keep_image: !o.paused_during(start, end) && !after_stop, private, joined: true }
     }
@@ -340,6 +345,7 @@ fn handle(ctx: &Ctx, mut req: Request) {
         (Method::Post, ["v1", "sessions"]) => {
             let start: StartIn = serde_json::from_slice(&bytes).unwrap_or_default();
             let (session, attached) = ctx.sessions.open();
+            let tainted = ctx.sessions.tainted();
             if attached.is_none() {
                 let title = if start.title.trim().is_empty() { describe::guide_title(&start.page_title, &start.url) } else { start.title.trim().to_string() };
                 let mut guide = Guide::new(title);
@@ -347,7 +353,7 @@ fn handle(ctx: &Ctx, mut req: Request) {
                 guide.recording = true;
                 (ctx.emit)(Capture::Started(guide));
             }
-            reply(req, 201, json!({ "guide_id": session }))
+            reply(req, 201, json!({ "guide_id": session, "tainted": if attached.is_some() { tainted } else { Vec::new() } }))
         }
         (Method::Post, ["v1", "sessions", id, "steps"]) => {
             let input: StepIn = match serde_json::from_slice(&bytes) {
@@ -640,7 +646,7 @@ mod tests {
         let Capture::Step { step, .. } = rx.recv().unwrap() else { panic!() };
         assert!(!step.text.contains("private"), "{}", step.text);
         assert!(sessions.settled());
-        let unnamed = |value: &str, at: u64| json!({ "kind": "input", "value": value, "at": at, "field": "anon\u{1f}x1", "target": { "tag": "input" } }).to_string();
+        let unnamed = |value: &str, at: u64| json!({ "kind": "input", "value": value, "at": at, "fields": ["id\u{1f}x1"], "target": { "tag": "input" } }).to_string();
         sessions.set_paused(true);
         let (status, res) = http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &unnamed("hidden", now_ms()));
         assert_eq!((status, res["taint"].as_bool()), (202, Some(true)));
@@ -650,6 +656,12 @@ mod tests {
         assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &unnamed("hidden too", now_ms())).0, 201);
         let Capture::Step { step, .. } = rx.recv().unwrap() else { panic!() };
         assert!(!step.text.contains("hidden"), "{}", step.text);
+        let relabelled = json!({ "kind": "input", "value": "hidden again", "at": now_ms(), "fields": ["id\u{1f}x1"], "target": { "tag": "input", "label": "Coupon (invalid)" } }).to_string();
+        assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &relabelled).0, 201);
+        let Capture::Step { step, .. } = rx.recv().unwrap() else { panic!() };
+        assert!(!step.text.contains("hidden"), "{}", step.text);
+        let (_, rejoined) = http(port, "POST", "/v1/sessions", Some("secret"), "{}");
+        assert!(rejoined["tainted"].as_array().unwrap().iter().any(|k| k == "id\u{1f}x1"));
         drop(server);
     }
 
