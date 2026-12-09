@@ -46,16 +46,20 @@ pub fn start(media: &Path, sessions: &Arc<Sessions>, inbox: &Inbox) -> Result<Se
     Ok(Session { guide: id, recorder })
 }
 
-pub fn stop(session: Session, sessions: &Sessions, inbox: &Inbox) {
+pub fn stop(session: Session, sessions: &Arc<Sessions>, inbox: &Inbox) {
     let guide = session.guide.clone();
     let draining = sessions.attach_to(None);
     drop(session);
     if !draining {
         return inbox.push(Msg::Capture(Capture::Finished { guide }));
     }
-    let inbox = inbox.clone();
+    let (inbox, sessions) = (inbox.clone(), sessions.clone());
     let _ = std::thread::Builder::new().name("openscribe-drain".into()).spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(openscribe_core::capture::DRAIN_MS + 250));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !sessions.settled() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
         inbox.push(Msg::Capture(Capture::Finished { guide }));
     });
 }
@@ -112,7 +116,7 @@ pub fn step(media: &Path, action: &Action) -> Result<Step, String> {
             image: shot.map(|s| s.jpeg.as_slice()),
             click: shot.and_then(|s| s.click),
             target,
-            redactions: if private { target.into_iter().collect() } else { Vec::new() },
+            redactions: shot.map_or_else(Vec::new, |s| s.masks.iter().map(|&[x, y, w, h]| Rect { x, y, w, h }).collect()).into_iter().chain(target.filter(|_| private)).collect(),
             at: Some(action.at),
         },
     )
@@ -156,7 +160,7 @@ mod tests {
         let mut jpeg = std::io::Cursor::new(Vec::new());
         image::RgbImage::from_pixel(8, 8, image::Rgb([9, 9, 9])).write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
         let mut a = action(Kind::Click, Role::Button, "Save");
-        a.shot = Some(Shot { jpeg: jpeg.into_inner(), click: Some((0.25, 0.5)), target: Some([0.1, 0.2, 0.3, 0.1]) });
+        a.shot = Some(Shot { jpeg: jpeg.into_inner(), click: Some((0.25, 0.5)), target: Some([0.1, 0.2, 0.3, 0.1]), ..Shot::default() });
         let s = step(dir.path(), &a).unwrap();
         assert_eq!(s.click, Some((0.25, 0.5)));
         assert_eq!(s.target, Some(Rect { x: 0.1, y: 0.2, w: 0.3, h: 0.1 }));
@@ -166,7 +170,7 @@ mod tests {
         card.element.sensitive = true;
         let mut white = std::io::Cursor::new(Vec::new());
         image::RgbImage::from_pixel(40, 40, image::Rgb([255, 255, 255])).write_to(&mut white, image::ImageFormat::Jpeg).unwrap();
-        card.shot = Some(Shot { jpeg: white.into_inner(), click: None, target: Some([0.25, 0.25, 0.5, 0.5]) });
+        card.shot = Some(Shot { jpeg: white.into_inner(), click: None, target: Some([0.25, 0.25, 0.5, 0.5]), ..Shot::default() });
         let s = step(dir.path(), &card).unwrap();
         let stored = image::open(dir.path().join(s.image.unwrap())).unwrap().to_rgb8();
         assert!(stored.get_pixel(20, 20).0.iter().all(|c| *c < 120));

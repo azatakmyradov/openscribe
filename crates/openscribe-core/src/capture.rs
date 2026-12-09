@@ -73,6 +73,7 @@ pub fn new_token() -> String {
 
 pub struct CaptureServer {
     server: Arc<Server>,
+    stopping: Arc<std::sync::atomic::AtomicBool>,
     thread: Option<JoinHandle<()>>,
     port: u16,
 }
@@ -85,6 +86,7 @@ impl CaptureServer {
 
 impl Drop for CaptureServer {
     fn drop(&mut self) {
+        self.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
         self.server.unblock();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
@@ -102,12 +104,19 @@ struct Session {
 pub const DRAIN_MS: u64 = 3000;
 
 const COVER_TTL: std::time::Duration = std::time::Duration::from_secs(90);
+const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[derive(Default)]
 struct Open {
     attach: Option<Id>,
     pauses: Vec<(u64, Option<u64>)>,
     sessions: HashMap<Id, Session>,
+    tainted: std::collections::HashSet<String>,
+    in_flight: usize,
+}
+
+fn field_key(t: &describe::Target) -> String {
+    format!("{}\u{1f}{}\u{1f}{}", t.label, t.name, t.placeholder)
 }
 
 fn now_ms() -> u64 {
@@ -123,7 +132,7 @@ impl Open {
 enum Route {
     Missing,
     Paused,
-    Guide { guide: Id, keep_image: bool },
+    Guide { guide: Id, keep_image: bool, private: bool, joined: bool },
 }
 
 /// The browser sessions the server has open. While `attach_to` names a guide, new sessions add
@@ -149,8 +158,9 @@ impl Sessions {
             if let Some((_, end @ None)) = o.pauses.last_mut() {
                 *end = Some(now);
             }
-        } else {
+        } else if !o.sessions.values().any(|s| s.closing.is_some()) {
             o.pauses.clear();
+            o.tainted.clear();
         }
         o.attach = guide;
         draining
@@ -165,6 +175,32 @@ impl Sessions {
             (false, Some((_, end @ None))) => *end = Some(now),
             (false, _) => {}
         }
+    }
+
+    pub fn settled(&self) -> bool {
+        self.lock().in_flight == 0
+    }
+
+    pub fn expire(&self) -> Vec<Id> {
+        let mut o = self.lock();
+        let now = now_ms();
+        let mut finished = Vec::new();
+        o.sessions.retain(|id, s| {
+            if s.closing.is_some_and(|c| now.saturating_sub(c) > DRAIN_MS) {
+                return false;
+            }
+            if s.joined.is_none() && s.seen.elapsed() > COVER_TTL {
+                finished.push(id.clone());
+                return false;
+            }
+            true
+        });
+        finished
+    }
+
+    fn landed(&self) {
+        let mut o = self.lock();
+        o.in_flight = o.in_flight.saturating_sub(1);
     }
 
     pub fn covering(&self) -> bool {
@@ -184,7 +220,7 @@ impl Sessions {
         let Some(open) = o.sessions.get_mut(session) else { return Route::Missing };
         open.seen = std::time::Instant::now();
         let (joined, closing) = (open.joined.clone(), open.closing);
-        let Some(joined) = joined else { return Route::Guide { guide: session.to_string(), keep_image: true } };
+        let Some(joined) = joined else { return Route::Guide { guide: session.to_string(), keep_image: true, private: false, joined: false } };
         let at = input.at.unwrap_or_else(now_ms);
         if let Some(stopped) = closing {
             if now_ms().saturating_sub(stopped) > DRAIN_MS {
@@ -195,13 +231,20 @@ impl Sessions {
                 return Route::Missing;
             }
         }
+        let typed = matches!(input.event.kind, EventKind::Input | EventKind::Select);
         if o.paused_during(input.since.unwrap_or(at).min(at), at) {
+            if typed {
+                let key = field_key(&input.event.target);
+                o.tainted.insert(key);
+            }
             return Route::Paused;
         }
         let start = input.shot_start.unwrap_or(at);
         let end = input.shot_end.unwrap_or(start).max(start);
         let after_stop = closing.is_some_and(|stopped| end >= stopped);
-        Route::Guide { guide: joined, keep_image: !o.paused_during(start, end) && !after_stop }
+        let private = typed && o.tainted.contains(&field_key(&input.event.target));
+        o.in_flight += 1;
+        Route::Guide { guide: joined, keep_image: !o.paused_during(start, end) && !after_stop, private, joined: true }
     }
 
     fn cover(&self, session: &str, covering: bool) -> bool {
@@ -233,15 +276,22 @@ pub fn serve(port: u16, token: String, media: PathBuf, sessions: Arc<Sessions>, 
     let port = server.server_addr().to_ip().map_or(port, |a| a.port());
     let ctx = Ctx { token, media, sessions, emit: Box::new(emit) };
     let srv = server.clone();
+    let stopping = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop = stopping.clone();
     let thread = std::thread::Builder::new()
         .name("openscribe-capture".into())
         .spawn(move || {
-            for req in srv.incoming_requests() {
-                handle(&ctx, req);
+            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                if let Ok(Some(req)) = srv.recv_timeout(SWEEP_EVERY) {
+                    handle(&ctx, req);
+                }
+                for guide in ctx.sessions.expire() {
+                    (ctx.emit)(Capture::Finished { guide });
+                }
             }
         })
         .map_err(|e| e.to_string())?;
-    Ok(CaptureServer { server, thread: Some(thread), port })
+    Ok(CaptureServer { server, stopping, thread: Some(thread), port })
 }
 
 fn reply(req: Request, status: u16, body: serde_json::Value) {
@@ -307,19 +357,29 @@ fn handle(ctx: &Ctx, mut req: Request) {
             let guide = match ctx.sessions.route(id, &input) {
                 Route::Missing => return reply(req, 404, json!({ "error": "no such recording" })),
                 Route::Paused => return reply(req, 202, json!({ "paused": true })),
-                Route::Guide { guide, keep_image } => {
+                Route::Guide { guide, keep_image, private, joined } => {
                     if !keep_image {
                         input.screenshot = None;
                     }
-                    guide
+                    if private {
+                        input.event.target.sensitive = true;
+                        input.event.value.clear();
+                        input.masks.extend(input.rect);
+                    }
+                    (guide, joined)
                 }
             };
-            match build_step(ctx, input) {
-                Ok(step) => {
-                    let step_id = step.id.clone();
-                    (ctx.emit)(Capture::Step { guide, step });
-                    reply(req, 201, json!({ "step_id": step_id }))
-                }
+            let (guide, joined) = guide;
+            let built = build_step(ctx, input);
+            let step_id = built.as_ref().map(|step| step.id.clone()).map_err(Clone::clone);
+            if let Ok(step) = built {
+                (ctx.emit)(Capture::Step { guide, step });
+            }
+            if joined {
+                ctx.sessions.landed();
+            }
+            match step_id {
+                Ok(step_id) => reply(req, 201, json!({ "step_id": step_id })),
                 Err(e) => reply(req, 400, json!({ "error": e })),
             }
         }
@@ -530,6 +590,44 @@ mod tests {
         assert!(matches!(rx.recv().unwrap(), Capture::Step { step, .. } if step.at == Some(before_stop)));
         assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &step_json()).0, 404);
         assert!(rx.try_recv().is_err());
+        drop(server);
+    }
+
+    #[test]
+    fn silent_browser_sessions_finish_their_guide() {
+        let sessions = Sessions::default();
+        let (alone, _) = sessions.open();
+        sessions.attach_to(Some("desktop".into()));
+        let (joined, _) = sessions.open();
+        assert!(sessions.expire().is_empty());
+        for s in sessions.lock().sessions.values_mut() {
+            s.seen -= COVER_TTL * 2;
+        }
+        assert_eq!(sessions.expire(), vec![alone]);
+        assert!(sessions.lock().sessions.contains_key(&joined));
+    }
+
+    #[test]
+    fn fields_typed_into_while_paused_stay_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let sessions = Arc::new(Sessions::default());
+        let server = serve(0, "secret".into(), dir.path().to_path_buf(), sessions.clone(), move |c| tx.lock().unwrap().send(c).unwrap()).unwrap();
+        let port = server.port();
+        sessions.attach_to(Some("desktop".into()));
+        let (_, res) = http(port, "POST", "/v1/sessions", Some("secret"), "{}");
+        let joined = res["guide_id"].as_str().unwrap().to_string();
+        let note = |value: &str, at: u64| json!({ "kind": "input", "value": value, "at": at, "target": { "tag": "textarea", "label": "Note" }, "rect": { "x": 0, "y": 0, "w": 50, "h": 10 }, "viewport": { "x": 0, "y": 0, "w": 100, "h": 50 } }).to_string();
+        sessions.set_paused(true);
+        assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &note("private", now_ms())).0, 202);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        sessions.set_paused(false);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &note("private and more", now_ms())).0, 201);
+        let Capture::Step { step, .. } = rx.recv().unwrap() else { panic!() };
+        assert!(!step.text.contains("private"), "{}", step.text);
+        assert!(sessions.settled());
         drop(server);
     }
 

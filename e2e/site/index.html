@@ -31,10 +31,11 @@ input,select{font:inherit;padding:9px 11px;border:1px solid #d4d4d8;border-radiu
 <div id="done" class="toast" hidden>Invitation sent.</div>
 <table><tr><td>Dana Ortiz</td><td>Admin</td></tr><tr><td>Sam Lee</td><td>Editor</td></tr></table>
 </div>
-<div class="frames"><iframe title="Saved card" srcdoc="<input autocomplete='cc-number' value='4111 1111 1111 1111' style='font:14px system-ui;width:220px'>"></iframe><iframe title="Partner widget" src="data:text/html,<p style='font:14px system-ui'>Partner widget</p>"></iframe><iframe class="small" title="Backup card" srcdoc="<input autocomplete='cc-number' value='5555 5555 5555 4444' style='font:14px system-ui;width:220px'>"></iframe></div></main>
+<div class="frames"><iframe title="Saved card" srcdoc="<input autocomplete='cc-number' value='4111 1111 1111 1111' style='font:14px system-ui;width:120px'> <button>Use this card</button>"></iframe><iframe title="Partner widget" src="data:text/html,<p style='font:14px system-ui'>Partner widget</p>"></iframe><iframe class="small" title="Backup card" srcdoc="<input autocomplete='cc-number' value='5555 5555 5555 4444' style='font:14px system-ui;width:220px'>"></iframe><div id="vault"></div></div></main>
 <script>
 invite.onclick=()=>{form.hidden=false};
 form.onsubmit=(e)=>{e.preventDefault();form.hidden=true;done.hidden=false};
+const vault=document.getElementById('vault').attachShadow({mode:'open'});vault.innerHTML="<label style='font:13px system-ui'>Card on file <input autocomplete='cc-number' value='3782 822463 10005'></label>";
 </script>
 </body>
 </html>

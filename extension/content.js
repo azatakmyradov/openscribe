@@ -63,14 +63,22 @@
 
   const visible = (r) => r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < window.innerHeight && r.left < window.innerWidth;
 
+  function* deep(root) {
+    for (const el of root.querySelectorAll('*')) {
+      yield el;
+      if (el.shadowRoot) yield* deep(el.shadowRoot);
+    }
+  }
+
   function masks(doc = document, dx = 0, dy = 0, out = []) {
-    for (const el of doc.querySelectorAll('input,textarea')) {
+    const all = [...deep(doc)];
+    for (const el of all.filter((e) => e.tagName === 'INPUT' || e.tagName === 'TEXTAREA')) {
       if (!isSensitive(el) || !el.value) continue;
       const r = el.getBoundingClientRect();
       const at = { left: r.left + dx, top: r.top + dy, right: r.right + dx, bottom: r.bottom + dy, width: r.width, height: r.height };
       if (visible(at)) out.push({ x: at.left, y: at.top, w: at.width, h: at.height });
     }
-    for (const frame of doc.querySelectorAll('iframe,frame')) {
+    for (const frame of all.filter((e) => e.tagName === 'IFRAME' || e.tagName === 'FRAME')) {
       const r = frame.getBoundingClientRect();
       const at = { left: r.left + dx, top: r.top + dy, right: r.right + dx, bottom: r.bottom + dy, width: r.width, height: r.height };
       if (!visible(at)) continue;
@@ -87,6 +95,8 @@
     return out;
   }
 
+  const top = window === window.top;
+
   function send(kind, el, extra = {}) {
     const event = {
       kind,
@@ -98,6 +108,12 @@
       page_title: document.title,
       ...extra,
     };
+    if (!top) {
+      delete event.rect;
+      delete event.viewport;
+      delete event.point;
+      event.url = '';
+    }
     try {
       chrome.runtime.sendMessage({ type: 'event', event });
     } catch {
@@ -169,7 +185,7 @@
   );
 
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
-    if (msg?.type === 'page') reply({ masks: masks(), viewport: { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight } });
+    if (top && msg?.type === 'page') reply({ masks: masks(), viewport: { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight } });
   });
 
   const editing = new WeakMap();

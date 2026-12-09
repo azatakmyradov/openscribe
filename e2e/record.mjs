@@ -67,6 +67,8 @@ try {
   await sleep(300);
   await app.click('#welcome', { delay: 120 });
   await sleep(700);
+  await app.frameLocator('iframe[title="Saved card"]').locator('button').click({ delay: 120 });
+  await sleep(700);
   await app.click('button[type=submit]', { delay: 120 });
   await sleep(1500);
 
@@ -89,13 +91,15 @@ try {
     'Select **Editor** from **Role**',
     'Enter your password into **Your admin password**',
     'Check **Send a welcome email**',
+    'Click **Use this card**',
     'Click **Send invite**',
   ]);
   assert.ok(!JSON.stringify(g).includes('hunter2'), 'the password never reaches the app');
   assert.ok(g.steps.every((s) => s.image), 'every step has a screenshot');
-  assert.deepEqual(g.steps.slice(0, 6).map((s) => s.redactions.length), [3, 3, 3, 3, 4, 4], 'framed card fields, the opaque frame and (once filled) the password field are masked');
-  assert.ok(g.steps.every((s) => s.redactions.length >= 3), 'the frames stay masked after the form is submitted');
-  assert.ok(!/4111|5555/.test(JSON.stringify(g)), 'framed card numbers never reach the app');
+  assert.deepEqual(g.steps.slice(0, 7).map((s) => s.redactions.length), [4, 4, 4, 4, 5, 5, 5], 'card fields in frames and a shadow root, the opaque frame and (once filled) the password field are masked');
+  assert.ok(g.steps.every((s) => s.redactions.length >= 4), 'the frames stay masked after the form is submitted');
+  assert.ok(!/4111|5555|3782/.test(JSON.stringify(g)), 'card numbers never reach the app');
+  assert.ok(g.steps[6].image && !g.steps[6].click, 'a click inside a frame keeps its screenshot without a guessed position');
   const last = g.steps[5];
   const pixels = await app.evaluate(
     async ({ b64, boxes }) => {

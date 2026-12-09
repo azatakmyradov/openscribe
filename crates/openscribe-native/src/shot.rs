@@ -28,7 +28,8 @@ pub(crate) fn capture(x: f64, y: f64, target: Option<Bounds>) -> Option<Shot> {
     }
     let image = monitor.capture_image().ok()?;
     let jpeg = encode(shrink(image))?;
-    Some(Shot { jpeg, click: Some(point_fraction(&area, x, y)), target: target.and_then(|b| bounds_fraction(&area, b)) })
+    let monitor = Bounds { x: area.x, y: area.y, w: area.w, h: area.h };
+    Some(Shot { jpeg, click: Some(point_fraction(&area, x, y)), target: target.and_then(|b| bounds_fraction(&area, b)), monitor, masks: Vec::new() })
 }
 
 fn shrink(image: RgbaImage) -> RgbaImage {

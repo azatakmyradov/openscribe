@@ -61,7 +61,7 @@ async function frontmost(rec, windowId, url) {
   return !!tab?.active && tab.windowId === windowId && (!url || tab.url === url);
 }
 
-const pageMasks = (tabId) => chrome.tabs.sendMessage(tabId, { type: 'page' }).catch(() => null);
+const pageMasks = (tabId) => chrome.tabs.sendMessage(tabId, { type: 'page' }, { frameId: 0 }).catch(() => null);
 
 async function screenshot(rec, windowId, at, url) {
   const wait = lastShot + SHOT_GAP_MS - Date.now();
@@ -84,7 +84,7 @@ async function screenshot(rec, windowId, at, url) {
 }
 
 async function inject(tabId) {
-  await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
+  await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['content.js'] });
 }
 
 async function sendStep(rec, event, windowId) {

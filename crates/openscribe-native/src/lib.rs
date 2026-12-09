@@ -80,6 +80,25 @@ pub struct Shot {
     pub jpeg: Vec<u8>,
     pub click: Option<(f32, f32)>,
     pub target: Option<[f32; 4]>,
+    pub monitor: Bounds,
+    pub masks: Vec<[f32; 4]>,
+}
+
+impl Shot {
+    fn masked(mut self, protected: &[Bounds]) -> Shot {
+        let m = self.monitor;
+        if m.w <= 0.0 || m.h <= 0.0 {
+            return self;
+        }
+        for b in protected {
+            let (l, t) = (((b.x - m.x) / m.w).clamp(0.0, 1.0), ((b.y - m.y) / m.h).clamp(0.0, 1.0));
+            let (r, bt) = (((b.x + b.w - m.x) / m.w).clamp(0.0, 1.0), ((b.y + b.h - m.y) / m.h).clamp(0.0, 1.0));
+            if r > l && bt > t {
+                self.masks.push([l as f32, t as f32, (r - l) as f32, (bt - t) as f32]);
+            }
+        }
+        self
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -224,13 +243,14 @@ struct Pipeline<'a, B: Backend, F: Fn(Action)> {
     editing: Option<(Element, B::Handle)>,
     scrubbed: bool,
     had_pause: bool,
+    protected: Vec<Bounds>,
     paused: bool,
     ignore: Vec<String>,
 }
 
 impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
     fn new(backend: &'a B, skip: Skip, sink: F) -> Self {
-        Pipeline { backend, skip, sink, own: std::process::id(), names: HashMap::new(), editing: None, scrubbed: false, had_pause: false, paused: false, ignore: Vec::new() }
+        Pipeline { backend, skip, sink, own: std::process::id(), names: HashMap::new(), editing: None, scrubbed: false, had_pause: false, protected: Vec::new(), paused: false, ignore: Vec::new() }
     }
 
     fn ignoring(mut self, ignore: Vec<String>) -> Self {
@@ -303,7 +323,7 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
                     },
                 };
                 let Some(app) = self.allowed(element.pid) else { return };
-                let shot = if at.elapsed() < STALE { self.backend.capture(x, y, element.bounds) } else { None };
+                let shot = if at.elapsed() < STALE { self.backend.capture(x, y, element.bounds).map(|s| s.masked(&self.protected)) } else { None };
                 (self.sink)(Action { at: t, kind: Kind::Click, element, key: None, app, shot });
             }
             Raw::Key(Key::Tab, at) => {
@@ -338,7 +358,7 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
 
     fn shot_of(&self, element: &Element) -> Option<Shot> {
         let b = element.bounds?;
-        self.backend.capture(b.x + b.w / 2.0, b.y + b.h / 2.0, Some(b)).map(|s| Shot { click: None, ..s })
+        self.backend.capture(b.x + b.w / 2.0, b.y + b.h / 2.0, Some(b)).map(|s| Shot { click: None, ..s }.masked(&self.protected))
     }
 
     fn flush(&mut self, keep: bool, at: u64) -> Option<Element> {
@@ -350,6 +370,12 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
             let mut element = now.clone();
             if self.scrubbed || (self.had_pause && prefilled) {
                 element.sensitive = true;
+            }
+            if element.sensitive
+                && let Some(b) = element.bounds
+                && !self.protected.contains(&b)
+            {
+                self.protected.push(b);
             }
             let shot = self.shot_of(&element);
             if element.sensitive || element.role == Role::TextArea {
@@ -397,7 +423,7 @@ mod tests {
             if self.slow {
                 std::thread::sleep(Duration::from_millis(40));
             }
-            Some(Shot::default())
+            Some(Shot { monitor: Bounds { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }, ..Shot::default() })
         }
         fn owner_at(&self, _: f64, _: f64) -> Option<u32> {
             self.owner
@@ -564,6 +590,23 @@ mod tests {
         });
         let inputs: Vec<_> = acts.iter().filter(|a| a.kind == Kind::Input).map(|a| (a.element.sensitive, a.element.value.clone())).collect();
         assert_eq!(inputs, vec![(true, None)]);
+    }
+
+    #[test]
+    fn private_fields_stay_covered_in_later_screenshots() {
+        let bounds = Some(Bounds { x: 10.0, y: 10.0, w: 20.0, h: 10.0 });
+        let fake = Fake {
+            at: vec![el(Role::TextField, "", 1), el(Role::Button, "Save", 1)],
+            field: RefCell::new(Element { value: Some(String::new()), bounds, ..el(Role::TextField, "Card number", 1) }),
+            ..Fake::default()
+        };
+        let acts = run(&fake, Box::new(|_, _| false), vec![down(0.0), down(1.0), down(1.0)], |i| {
+            if i == 0 {
+                fake.field.borrow_mut().value = Some("4111".into());
+            }
+        });
+        assert_eq!(acts.len(), 3);
+        assert!(acts.iter().all(|a| a.shot.as_ref().is_some_and(|s| s.masks == vec![[0.1, 0.1, 0.2, 0.1]])), "{:?}", acts.iter().map(|a| a.shot.as_ref().map(|s| s.masks.clone())).collect::<Vec<_>>());
     }
 
     #[test]
