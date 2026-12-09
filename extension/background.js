@@ -92,7 +92,21 @@ async function inject(tabId) {
   await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['content.js'] });
 }
 
-async function sendStep(rec, event, windowId) {
+async function pendingEdits(tabId, skipFrame) {
+  const frames = await chrome.webNavigation.getAllFrames({ tabId }).catch(() => null);
+  const events = [];
+  for (const { frameId } of frames || [{ frameId: 0 }]) {
+    if (frameId === skipFrame) continue;
+    const res = await chrome.tabs.sendMessage(tabId, { type: 'flush' }, { frameId }).catch(() => null);
+    events.push(...(res?.events || []));
+  }
+  return events;
+}
+
+async function sendStep(rec, event, windowId, frameId) {
+  if (event.kind === 'click') {
+    for (const edit of await pendingEdits(rec.tabId, frameId)) await sendStep(rec, edit, windowId);
+  }
   const { at = Date.now(), ...step } = event;
   const shot = await screenshot(rec, windowId, at, step.url);
   const body = { ...step, at, screenshot: shot?.data, shot_start: shot?.start, shot_end: shot?.end, masks: shot ? shot.masks : [] };
@@ -145,6 +159,8 @@ function refreshCover() {
 async function stop() {
   const rec = await recording();
   if (!rec) return null;
+  const edits = await pendingEdits(rec.tabId);
+  for (const edit of edits) enqueue(rec, () => sendStep(rec, edit, rec.windowId));
   await queue;
   await state;
   const done = (await recording()) || rec;
@@ -201,7 +217,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       case 'event': {
         const rec = await recording();
         if (!rec || sender.tab?.id !== rec.tabId) return { ok: false };
-        enqueue(rec, () => sendStep(rec, msg.event, sender.tab.windowId));
+        enqueue(rec, () => sendStep(rec, msg.event, sender.tab.windowId, sender.frameId));
         return { ok: true };
       }
       case 'status': {

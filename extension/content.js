@@ -72,12 +72,12 @@
     }
   }
 
-  const fieldKey = (el) => {
+  const fieldKey = (el, create = false) => {
     const t = target(el);
     if (t.label || t.name || t.placeholder) return [t.tag, t.label, t.name, t.placeholder].join('\u001f');
     if (!el.dataset) return null;
-    el.dataset.openscribeField ||= Math.random().toString(36).slice(2);
-    return `anon\u001f${el.dataset.openscribeField}`;
+    if (create) el.dataset.openscribeField ||= Math.random().toString(36).slice(2);
+    return el.dataset.openscribeField ? `anon\u001f${el.dataset.openscribeField}` : null;
   };
   const editableRoot = (el) => el.isContentEditable && !el.parentElement?.isContentEditable;
 
@@ -111,7 +111,20 @@
 
   const top = window === window.top;
 
+  function post(event) {
+    if (!event) return Promise.resolve();
+    try {
+      return chrome.runtime.sendMessage({ type: 'event', event }).catch(() => {});
+    } catch {
+      return Promise.resolve();
+    }
+  }
+
   function send(kind, el, extra = {}) {
+    return post(eventFor(kind, el, extra));
+  }
+
+  function eventFor(kind, el, extra = {}) {
     const event = {
       kind,
       at: Date.now(),
@@ -122,18 +135,14 @@
       page_title: document.title,
       ...extra,
     };
-    if (kind === 'input') event.field = fieldKey(el);
+    if (kind === 'input') event.field = fieldKey(el, true);
     if (!top) {
       delete event.rect;
       delete event.viewport;
       delete event.point;
       event.url = '';
     }
-    try {
-      chrome.runtime.sendMessage({ type: 'event', event });
-    } catch {
-      // The extension was reloaded; this page's listener is orphaned.
-    }
+    return event;
   }
 
   const isTextField = (el) =>
@@ -144,6 +153,7 @@
 
   const firstEdit = new WeakMap();
   const lastSent = new WeakMap();
+  const focusValue = new WeakMap();
   const editing = new WeakMap();
   const hooked = new WeakSet();
   const since = (el) => {
@@ -158,24 +168,31 @@
     return a;
   }
 
-  function sendEdit(el) {
+  function pendingEdit(el) {
     const host = editHost(el);
     if (host) {
       const text = host.innerText;
       const changed = editing.has(host) && text !== editing.get(host);
       editing.set(host, text);
       const started = since(host);
-      if (changed && clean(text) && lastSent.get(host) !== text) {
-        lastSent.set(host, text);
-        send('input', host, { value: clean(text), since: started });
-      }
-      return;
+      return changed && clean(text) ? eventFor('input', host, { value: clean(text), since: started }) : null;
     }
-    if (!isTextField(el)) return;
+    if (!isTextField(el)) return null;
     const started = since(el);
-    if (lastSent.get(el) === el.value) return;
+    if (lastSent.get(el) === el.value) return null;
+    if (focusValue.has(el) && focusValue.get(el) === el.value) return null;
     lastSent.set(el, el.value);
-    send('input', el, { value: isSensitive(el) ? '' : clean(el.value), since: started });
+    return eventFor('input', el, { value: isSensitive(el) ? '' : clean(el.value), since: started });
+  }
+
+  function sendEdit(el) {
+    return post(pendingEdit(el));
+  }
+
+  function pendingHere() {
+    const active = deepActive();
+    if (!active || active.tagName === 'IFRAME' || active.tagName === 'FRAME') return null;
+    return firstEdit.has(editHost(active) || active) ? pendingEdit(active) : null;
   }
 
   function onPointerDown(e) {
@@ -184,7 +201,7 @@
     const el = start.closest?.(INTERACTIVE) || start;
     if (!(el instanceof Element)) return;
     const active = deepActive();
-    if (active && active !== el && !el.contains(active) && firstEdit.has(editHost(active) || active)) sendEdit(active);
+    if (active && active !== el && !el.contains(active) && !active.contains(el) && firstEdit.has(editHost(active) || active)) sendEdit(active);
     if (recordedOnChange(el)) return;
     const toggle = el.tagName === 'INPUT' && /^(checkbox|radio)$/.test(el.type);
     const role = el.getAttribute('role');
@@ -209,6 +226,8 @@
     if (root instanceof ShadowRoot && !hooked.has(root)) {
       hooked.add(root);
       root.addEventListener('change', onChange, true);
+      root.addEventListener('focusin', onFocusIn, true);
+      root.addEventListener('focusout', onFocusOut, true);
     }
   }
 
@@ -217,6 +236,7 @@
     const t = real(e);
     hook(t);
     const el = editHost(t) || t;
+    lastSent.delete(el);
     if (!firstEdit.has(el)) firstEdit.set(el, Date.now());
   }
 
@@ -225,6 +245,7 @@
     hook(t);
     const host = editHost(t);
     if (host && !editing.has(host)) editing.set(host, host.innerText);
+    else if (!host && isTextField(t) && !focusValue.has(t)) focusValue.set(t, t.value);
   }
 
   function onFocusOut(e) {
@@ -236,6 +257,7 @@
       editing.delete(host);
     } else if (isTextField(t)) {
       firstEdit.delete(t);
+      focusValue.delete(t);
     }
   }
 
@@ -251,6 +273,11 @@
   }
 
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+    if (msg?.type === 'flush') {
+      const event = pendingHere();
+      reply({ events: event ? [event] : [] });
+      return;
+    }
     if (top && msg?.type === 'page') reply({ masks: masks(new Set(msg.tainted || [])), viewport: { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight } });
   });
 })();

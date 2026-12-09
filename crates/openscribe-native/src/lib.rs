@@ -293,22 +293,19 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
 
     fn live_masks(&mut self) -> Vec<Bounds> {
         let backend = self.backend;
+        let mut masks: Vec<Bounds> = Vec::new();
         self.protected.retain_mut(|(bounds, handle)| match backend.read(handle).map(guarded) {
-            Some(e) if e.sensitive || has_text(&e) => match e.bounds {
-                Some(b) => {
+            Some(e) if e.sensitive || has_text(&e) => {
+                if let Some(b) = e.bounds {
                     *bounds = b;
-                    true
+                    if !masks.contains(&b) {
+                        masks.push(b);
+                    }
                 }
-                None => false,
-            },
+                true
+            }
             _ => false,
         });
-        let mut masks: Vec<Bounds> = Vec::new();
-        for (b, _) in &self.protected {
-            if !masks.contains(b) {
-                masks.push(*b);
-            }
-        }
         masks
     }
 
@@ -337,7 +334,8 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
         match raw {
             Raw::Pause(paused, ack) => {
                 if paused {
-                    let editing = self.editing.take();
+                    let editing = self.editing.clone();
+                    self.flush(false, wall_ms(Instant::now()));
                     self.touched_in_pause(editing);
                     let focused = self.backend.focused();
                     self.touched_in_pause(focused);
@@ -364,6 +362,9 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
                 if self.backend.owner_at(x, y) != Some(self.own) {
                     let found = self.backend.element_at(x, y);
                     self.touched_in_pause(found);
+                    std::thread::sleep(FOCUS_SETTLE);
+                    let focused = self.backend.focused();
+                    self.touched_in_pause(focused);
                 }
             }
             Raw::Key(Key::Tab, _) if self.paused => {
@@ -374,11 +375,12 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
             _ if self.paused => {}
             Raw::Down { x, y, at } => {
                 let t = wall_ms(at);
-                self.flush(false, t);
                 let owner = self.backend.owner_at(x, y);
                 if owner == Some(self.own) {
+                    self.flush(true, t);
                     return;
                 }
+                self.flush(false, t);
                 let element = match self.backend.element_at(x, y) {
                     Some((element, handle)) => {
                         let element = guarded(element);
@@ -731,6 +733,9 @@ mod tests {
         fn capture(&self, _: f64, _: f64, _: Option<Bounds>) -> Option<Shot> {
             Some(Shot { monitor: Bounds { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }, ..Shot::default() })
         }
+        fn owner_at(&self, x: f64, _: f64) -> Option<u32> {
+            (x >= 50.0).then(std::process::id)
+        }
     }
 
     #[test]
@@ -751,6 +756,42 @@ mod tests {
         let acts = out.into_inner();
         assert_eq!(acts.len(), 1);
         assert_eq!(acts[0].shot.as_ref().unwrap().masks, vec![[0.1, 0.1, 0.2, 0.1], [0.1, 0.3, 0.2, 0.1]]);
+    }
+
+    #[test]
+    fn hidden_private_fields_come_back_covered() {
+        let at = Some(Bounds { x: 10.0, y: 10.0, w: 20.0, h: 10.0 });
+        let fake = Fake {
+            at: vec![el(Role::TextField, "", 1), el(Role::Button, "Save", 1)],
+            field: RefCell::new(Element { value: Some("typed while paused".into()), bounds: at, ..el(Role::TextField, "Note", 1) }),
+            ..Fake::default()
+        };
+        let raws = vec![Raw::Pause(true, None), Raw::Pause(false, None), down(1.0), down(1.0), down(1.0)];
+        let acts = run(&fake, Box::new(|_, _| false), raws, |i| match i {
+            2 => fake.field.borrow_mut().bounds = None,
+            3 => fake.field.borrow_mut().bounds = at,
+            _ => {}
+        });
+        let counts: Vec<_> = acts.iter().map(|a| a.shot.as_ref().map_or(0, |s| s.masks.len())).collect();
+        assert_eq!(counts, vec![1, 0, 1]);
+    }
+
+    #[test]
+    fn pausing_from_openscribe_keeps_track_of_the_field() {
+        let field = |name: &str| Element { value: Some(String::new()), bounds: Some(Bounds { x: 10.0, y: 10.0, w: 20.0, h: 10.0 }), ..el(Role::TextField, name, 1) };
+        let form = Form { fields: RefCell::new(vec![field("Note")]), focus: std::cell::Cell::new(Some(0)) };
+        let out = RefCell::new(Vec::new());
+        let mut p = Pipeline::new(&form, Box::new(|_, _| false), |a| out.borrow_mut().push(a));
+        p.handle(Raw::Down { x: 0.0, y: 0.0, at: Instant::now() });
+        p.handle(Raw::Down { x: 50.0, y: 0.0, at: Instant::now() });
+        form.focus.set(None);
+        p.handle(Raw::Pause(true, None));
+        form.fields.borrow_mut()[0].value = Some("private".into());
+        p.handle(Raw::Pause(false, None));
+        p.handle(Raw::Down { x: 5.0, y: 0.0, at: Instant::now() });
+        drop(p);
+        let acts = out.into_inner();
+        assert_eq!(acts.last().unwrap().shot.as_ref().unwrap().masks, vec![[0.1, 0.1, 0.2, 0.1]]);
     }
 
     #[test]
