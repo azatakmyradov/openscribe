@@ -16,7 +16,7 @@ Record a workflow in your browser and turn it into a step-by-step guide in OpenS
 **Description:**
 
 ```
-Do a task once in your browser. OpenScribe turns it into a step-by-step guide with a screenshot for every step.
+Do a task once in your browser. OpenScribe turns it into a step-by-step guide with screenshots.
 
 OpenScribe Capture is the browser companion to the OpenScribe desktop app, which you need installed and running. The extension makes guides for web apps more precise: steps use the exact names of the buttons and fields you used, outlines show what you clicked, and every step records which page it happened on.
 
@@ -31,7 +31,7 @@ PRIVATE BY DESIGN
 • Everything stays on your computer. The extension talks only to the OpenScribe app on 127.0.0.1. It contacts no other server.
 • No accounts, analytics or ads.
 • It records only the tab you choose, and only while you're recording.
-• It never reads password fields, card numbers, security codes or one-time codes, and it covers filled password and card fields in screenshots.
+• What you type into password fields, and into fields marked as card numbers, security codes or one-time codes, is left out of your guide, and those fields are covered in screenshots.
 
 WHY IT ASKS TO "READ AND CHANGE ALL YOUR DATA ON ALL WEBSITES"
 You choose which site to record, so the extension needs to be able to run on any site. It does nothing on a page until you press Start capture there.
@@ -75,10 +75,15 @@ Records the steps of a workflow the user performs in one browser tab (clicks, ty
 - [x] Web history: URLs and titles of pages visited in the recorded tab during a recording
 - [x] User activity: clicks, typed text and key presses in the recorded tab during a recording
 - [x] Website content: element text and screenshots of the recorded tab
+- [x] Personally identifiable information: a recording can include a name, email address or
+  other details the user types into a page
+- [x] Personal communications: screenshots and recorded text can include emails, chats or other
+  messages that are on screen in the recorded tab
 
-Leave the other categories unticked. The extension skips password, card, security-code and
-one-time-code fields, and has no access to health, location or communications data beyond what
-a user chooses to record on screen.
+Leave the rest unticked (health, financial and payment, authentication, location). Typed text
+in password and card fields is left out and those fields are covered in screenshots. The
+extension reads no location and no health data, though, like any screen content, such
+information appears if the user records a page that shows it.
 
 Tick all three certifications:
 
@@ -91,14 +96,14 @@ Tick all three certifications:
 ## Test instructions (Distribution → Test instructions)
 
 ```
-This extension works together with the free OpenScribe desktop app (macOS and Windows), which must be running on the same computer.
+This extension works together with the OpenScribe desktop app (macOS and Windows), which must be running on the same computer.
 
 1. Download and open OpenScribe from https://openscribe.akmyradov.app/#download.
 2. In OpenScribe, open Settings → Browser extension and copy the pairing token.
 3. Click the extension icon, paste the token and press Connect. The popup shows "Connected on port 7457".
 4. Open any website, click the extension icon and press Start capture. The icon shows a REC badge.
 5. Click a few links or buttons and type into a search box.
-6. Open the popup and press "Stop and open in OpenScribe". The guide with one screenshot per step appears in the app.
+6. Open the popup and press "Stop and open in OpenScribe". The guide appears in the app, with screenshots of the steps.
 
 No login is needed.
 ```

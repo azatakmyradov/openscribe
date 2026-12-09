@@ -12,8 +12,10 @@ analytics or ads, and we don't sell or share your data with anyone.
 
 ## What the extension records
 
-The extension records only while you are recording, and only in the tab where you pressed
-**Start capture**. When you press **Stop** or close that tab, it stops.
+The extension records only in the tab where you pressed **Start capture**, and only until you
+press **Stop** or close that tab. Its recorder stays loaded in that tab's pages until they are
+closed or reloaded, but anything it picks up after you press **Stop** is thrown away, not saved
+or sent.
 
 While recording, it reads:
 
@@ -21,13 +23,17 @@ While recording, it reads:
 - **What you click**: the element's label, visible text, role and attributes such as name,
   placeholder, title and alt text, and where it sits on the page.
 - **What you type and choose**: text typed into fields and editors, and options picked in
-  dropdowns, up to 200 characters per field. It never reads values from password fields or from
-  fields that look like card numbers, security codes, one-time codes, PINs or other secrets.
+  dropdowns, up to 200 characters per field. What you type into password fields, and into fields
+  whose name, label or autofill hint marks them as a card number, security code, one-time code,
+  PIN or other secret, is left out of the step. Text in rich-text editors and the option you pick
+  in a dropdown are recorded as they appear.
 - **When you press Enter** in a text field.
-- **A screenshot** of the visible part of the tab for each step. Filled password and card fields
-  are marked so OpenScribe covers them in the screenshot.
+- **A screenshot** of the visible part of the tab for most steps. A step gets no screenshot if you
+  switch tabs or the page changes before it is taken. Filled password fields, fields marked as
+  card numbers or other secrets, and fields whose typed text was recorded are covered in the
+  screenshot. Anything else visible on the page appears as it is.
 
-It doesn't read your browsing history, cookies, other tabs, or anything outside a recording.
+It doesn't read your browsing history, cookies or other tabs.
 
 ## Where it goes
 
@@ -49,9 +55,11 @@ The extension keeps two things in your browser's extension storage:
 - Desktop recording captures clicks, typing, shortcuts, the names of what you click (read through
   the operating system's accessibility features) and screenshots of your screen. It never reads
   password fields and ignores clicks in OpenScribe itself.
-- **Reporting a bug** opens a pre-filled GitHub issue in your browser. Nothing is sent unless you
-  submit it there yourself. The report includes basic diagnostics (app version, operating system,
-  how many guides and SOPs you have), never the content of your guides.
+- **Report an issue** saves a report inside the app. Nothing leaves your computer until you press
+  **Send to GitHub** on a report. That opens a new GitHub issue in your browser with the report's
+  title, details and diagnostics (app version, operating system, the screen you were on, how many
+  guides and SOPs you have) already filled in, so GitHub receives them as the page opens. The issue
+  is published only if you submit it. Diagnostics never include the content of your guides.
 - The app makes no other network requests.
 
 ## How your data is used
