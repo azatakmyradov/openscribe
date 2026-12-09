@@ -8,7 +8,7 @@ the page at each step, and sends them to the OpenScribe app on this computer
 
 1. Open `chrome://extensions` (Chrome, Edge, Brave and other Chromium browsers).
 2. Turn on **Developer mode**, choose **Load unpacked**, and pick this `extension` folder.
-3. In OpenScribe open **Settings → Browser capture**, copy the pairing token, and paste it into
+3. In OpenScribe open **Settings → Browser extension**, copy the pairing token, and paste it into
    the extension's popup.
 
 ## Privacy
