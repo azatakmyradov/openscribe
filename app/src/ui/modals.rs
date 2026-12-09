@@ -1,0 +1,284 @@
+//! Dialogs: report an issue, new SOP, pick guides for a procedure, confirm a delete, and
+//! connect the browser extension.
+
+use openscribe_core::model::FeedbackKind;
+use openscribe_core::sop::Template;
+use rune::{El, col, row, text};
+use rune_kit::{Button, ButtonVariant, Checkbox, Dialog, Field as FormField, SegmentedControl, TextArea, TextInput};
+
+use super::Ui;
+use super::common::{self, ico};
+use crate::state::{App, Confirm, Modal, Report};
+use crate::theme;
+
+fn close(s: &mut App) {
+    s.modal = None;
+}
+
+fn footer(ui: &Ui, confirm: El) -> El {
+    row()
+        .w_full()
+        .padding(16.0)
+        .gap(8.0)
+        .justify_end()
+        .child(Button::new("Cancel").variant(ButtonVariant::Ghost).on_press(close).build(ui.k).key("dialog-cancel"))
+        .child(confirm)
+}
+
+fn report(ui: &Ui, r: &Report, layer: &mut Vec<El>) {
+    let kinds: Vec<&str> = FeedbackKind::ALL.iter().map(|k| k.label()).collect();
+    let picked = FeedbackKind::ALL.iter().position(|k| *k == r.kind);
+    let kind = SegmentedControl::new(&kinds, picked)
+        .width(Some(300.0))
+        .on_pick(|s: &mut App, i, _| {
+            if let Some(Modal::Report(r)) = &mut s.modal {
+                r.kind = FeedbackKind::ALL[i.min(2)];
+            }
+        })
+        .build(ui.k)
+        .key("report-kind");
+    let (title_ph, body_ph) = match r.kind {
+        FeedbackKind::Bug => ("Export button does nothing", "What happened, and what did you expect? Steps to reproduce help a lot."),
+        FeedbackKind::Idea => ("Let me reorder steps by dragging", "What would this help you do?"),
+        FeedbackKind::Question => ("How do I share a guide with my team?", "What are you trying to do?"),
+    };
+    let title = TextInput::new(&r.title)
+        .width(None)
+        .placeholder(title_ph)
+        .label("Title")
+        .invalid(r.tried && r.title.text.trim().is_empty())
+        .on_edit_opt(|s: &mut App| match &mut s.modal {
+            Some(Modal::Report(r)) => Some(&mut r.title),
+            _ => None,
+        })
+        .on_submit(|s: &mut App, _| s.submit_report())
+        .build(ui.k)
+        .key("report-title");
+    let body = TextArea::new(&r.body)
+        .width(None)
+        .auto_grow(4, 10)
+        .placeholder(body_ph)
+        .label("Details")
+        .on_edit_opt(|s: &mut App| match &mut s.modal {
+            Some(Modal::Report(r)) => Some(&mut r.body),
+            _ => None,
+        })
+        .build(ui.k)
+        .key("report-body");
+    let diag = Checkbox::new(r.diagnostics)
+        .label("Attach diagnostics")
+        .description("App version, OS, the screen you're on and library counts. Never your guides.")
+        .on_toggle(|s: &mut App| {
+            if let Some(Modal::Report(r)) = &mut s.modal {
+                r.diagnostics = !r.diagnostics;
+            }
+        })
+        .build(ui.k)
+        .key("report-diagnostics");
+    let error = (r.tried && r.title.text.trim().is_empty()).then_some("Give it a short title");
+    let form = col()
+        .w_full()
+        .gap(16.0)
+        .child(kind)
+        .child(FormField::new().label("Title").error_opt(error).control(title).build(ui.k))
+        .child(FormField::new().label("Details").control(body).build(ui.k))
+        .child(diag)
+        .child(text(format!("Filed from: {}", ui.s.screen.name())).font(ui.k.ty.small).color(ui.k.c.text_faint));
+    let submit = Button::new("Save report").variant(ButtonVariant::Submit).on_press(|s: &mut App| s.submit_report()).build(ui.k).key("report-submit");
+    Dialog::new("report", "Report an issue")
+        .description("Saved to your Feedback inbox. Send it to GitHub from there whenever you like.")
+        .width(520.0)
+        .fit()
+        .body_padded(true)
+        .open(true)
+        .on_close(close)
+        .child(form)
+        .footer(footer(ui, submit))
+        .build(ui.k, layer);
+}
+
+fn new_sop(ui: &Ui, n: &crate::state::NewSop, layer: &mut Vec<El>) {
+    let mut templates = col().w_full().gap(8.0);
+    for t in Template::ALL {
+        let on = n.template == t;
+        templates = templates.child(
+            row()
+                .key(format!("template-{t:?}"))
+                .w_full()
+                .gap(12.0)
+                .center_y()
+                .padding(12.0)
+                .radius(ui.k.radius.md)
+                .border(if on { 2.0 } else { 1.0 }, if on { ui.accent() } else { ui.line() })
+                .fill(if on { ui.accent_soft() } else { ui.card_fill() })
+                .hover(ui.k.c.surface_hover)
+                .cursor(rune::Cursor::Pointer)
+                .role("radio")
+                .checked(on)
+                .label(t.label())
+                .focusable(true)
+                .on_press(move |s: &mut App| {
+                    if let Some(Modal::NewSop(n)) = &mut s.modal {
+                        n.template = t;
+                    }
+                })
+                .child(col().grow(1.0).gap(2.0).child(text(t.label()).font(ui.k.ty.ui_medium).color(ui.k.c.text_strong)).child(text(t.blurb()).font(ui.k.ty.small).color(ui.k.c.text_muted))),
+        );
+    }
+    let title = TextInput::new(&n.title)
+        .width(None)
+        .placeholder("e.g. Processing a refund")
+        .label("SOP title")
+        .invalid(n.tried && n.title.text.trim().is_empty())
+        .on_edit_opt(|s: &mut App| match &mut s.modal {
+            Some(Modal::NewSop(n)) => Some(&mut n.title),
+            _ => None,
+        })
+        .on_submit(|s: &mut App, _| s.create_sop())
+        .build(ui.k)
+        .key("sop-new-title");
+    let error = (n.tried && n.title.text.trim().is_empty()).then_some("Name the procedure");
+    let mut form = col().w_full().gap(16.0).child(FormField::new().label("Title").error_opt(error).control(title).build(ui.k)).child(templates);
+    if !n.guides.is_empty() {
+        let names: Vec<String> = n.guides.iter().filter_map(|g| ui.s.lib.guide(g).map(|g| g.title.clone())).collect();
+        form = form.child(row().gap(8.0).center_y().child(ico(ui, &theme::GUIDE, 14.0, ui.accent())).child(text(format!("Procedure: {}", names.join(", "))).font(ui.k.ty.small).color(ui.k.c.text_muted).wrap()));
+    }
+    let submit = Button::new("Create SOP").variant(ButtonVariant::Submit).on_press(|s: &mut App| s.create_sop()).build(ui.k).key("sop-create");
+    Dialog::new("new-sop", "New SOP").description("Pick a template. You can add, remove and reorder sections later.").width(520.0).fit().body_padded(true).open(true).on_close(close).child(form).footer(footer(ui, submit)).build(ui.k, layer);
+}
+
+fn add_guides(ui: &Ui, sop: &str, section: &str, picked: &[String], layer: &mut Vec<El>) {
+    let mut list = col().w_full().gap(6.0);
+    if ui.s.lib.guides.is_empty() {
+        list = list.child(text("You have no guides yet. Record one first.").font(ui.k.ty.body).color(ui.k.c.text_muted));
+    }
+    for g in &ui.s.lib.guides {
+        let pos = picked.iter().position(|p| p == &g.id);
+        let gid = g.id.clone();
+        let mark = match pos {
+            Some(i) => row().size(22.0, 22.0).radius(11.0).center().fill(ui.accent()).child(text((i + 1).to_string()).font(ui.k.ty.small_medium).color(rune::Color::WHITE)),
+            None => row().size(22.0, 22.0).radius(11.0).border(1.5, ui.k.c.border_base),
+        };
+        list = list.child(
+            row()
+                .key(format!("pick-{}", g.id))
+                .w_full()
+                .gap(12.0)
+                .center_y()
+                .padding(10.0)
+                .radius(ui.k.radius.md)
+                .hover(ui.k.c.surface_hover)
+                .cursor(rune::Cursor::Pointer)
+                .role("checkbox")
+                .checked(pos.is_some())
+                .label(g.title.clone())
+                .focusable(true)
+                .on_press(move |s: &mut App| {
+                    if let Some(Modal::AddGuides { picked, .. }) = &mut s.modal {
+                        if let Some(i) = picked.iter().position(|p| *p == gid) {
+                            picked.remove(i);
+                        } else {
+                            picked.push(gid.clone());
+                        }
+                    }
+                })
+                .child(mark)
+                .child(common::thumb(ui, g.cover(), 56.0, 36.0))
+                .child(col().grow(1.0).shrink().gap(2.0).child(text(g.title.clone()).font(ui.k.ty.ui_medium).color(ui.k.c.text_strong).truncate()).child(text(common::plural(g.action_count(), "step", "steps")).font(ui.k.ty.small).color(ui.k.c.text_muted))),
+        );
+    }
+    let (sop, section) = (sop.to_string(), section.to_string());
+    let submit = Button::new(format!("Use {}", common::plural(picked.len(), "guide", "guides")))
+        .variant(ButtonVariant::Submit)
+        .on_press(move |s: &mut App| {
+            if let Some(Modal::AddGuides { picked, .. }) = s.modal.take() {
+                s.set_section_guides(&sop, &section, picked);
+            }
+        })
+        .build(ui.k)
+        .key("guides-apply");
+    Dialog::new("add-guides", "Guides in this procedure")
+        .description("Click guides in the order they should run. Click again to remove.")
+        .width(540.0)
+        .height(520.0)
+        .body_padded(true)
+        .open(true)
+        .on_close(close)
+        .child(list)
+        .footer(footer(ui, submit))
+        .build(ui.k, layer);
+}
+
+fn confirm(ui: &Ui, c: &Confirm, layer: &mut Vec<El>) {
+    let (title, body) = match c {
+        Confirm::DeleteGuide(id) => {
+            let name = ui.s.lib.guide(id).map_or("this guide".into(), |g| format!("“{}”", g.title));
+            let used = ui.s.lib.sops_using(id).len();
+            let extra = if used > 0 { format!(" It's also removed from {}.", common::plural(used, "SOP", "SOPs")) } else { String::new() };
+            ("Delete guide?", format!("{name} and its screenshots will be deleted.{extra} This can't be undone."))
+        }
+        Confirm::DeleteSop(id) => ("Delete SOP?", format!("{} and its revision history will be deleted. Its guides stay.", ui.s.lib.sop(id).map_or("This SOP".into(), |s| format!("“{}”", s.title)))),
+    };
+    let c = c.clone();
+    let submit = Button::new("Delete")
+        .variant(ButtonVariant::Danger)
+        .on_press(move |s: &mut App| {
+            s.modal = None;
+            match &c {
+                Confirm::DeleteGuide(id) => s.delete_guide(id),
+                Confirm::DeleteSop(id) => s.delete_sop(id),
+            }
+        })
+        .build(ui.k)
+        .key("confirm-delete");
+    Dialog::new("confirm", title).description(body).width(420.0).fit().body_padded(true).open(true).on_close(close).child(footer(ui, submit)).build(ui.k, layer);
+}
+
+fn connect(ui: &Ui, layer: &mut Vec<El>) {
+    let step = |n: usize, title: &str, body: String| {
+        row()
+            .w_full()
+            .gap(12.0)
+            .items_start()
+            .child(row().size(24.0, 24.0).radius(12.0).center().fill(ui.accent_soft()).child(text(n.to_string()).font(ui.k.ty.small_medium).color(ui.accent())))
+            .child(col().grow(1.0).shrink().gap(3.0).child(text(title.to_string()).font(ui.k.ty.ui_medium).color(ui.k.c.text_strong)).child(text(body).font(ui.k.ty.small).color(ui.k.c.text_muted).wrap()))
+    };
+    let port = match &ui.s.server {
+        crate::state::Server::Listening(p) => p.to_string(),
+        _ => ui.s.port.text.clone(),
+    };
+    let body = col()
+        .w_full()
+        .gap(16.0)
+        .child(step(1, "Load the extension", "In Chrome, Edge or Brave open chrome://extensions, turn on Developer mode, choose Load unpacked and pick the extension folder from OpenScribe.".into()))
+        .child(step(2, "Pair it", format!("Open the extension, paste the pairing token from Settings and keep the port at {port}.")))
+        .child(step(3, "Record", "Press Start capture, do the task once, then Stop. Steps appear here live as you click.".into()))
+        .child(
+            row()
+                .gap(8.0)
+                .child(
+                    Button::new("Copy pairing token")
+                        .variant(ButtonVariant::Outline)
+                        .icon(&rune_kit::glyphs::COPY)
+                        .on_press(|s: &mut App, tx: &mut rune::Tx| {
+                            tx.copy(s.token.clone());
+                            s.notify("Token copied", Some("Paste it into the extension's popup.".into()));
+                        })
+                        .build(ui.k)
+                        .key("connect-copy"),
+                ),
+        );
+    let done = Button::new("Done").variant(ButtonVariant::Submit).on_press(close).build(ui.k).key("connect-done");
+    Dialog::new("connect", "Capture from your browser").description("Every click becomes a step with a screenshot. Typing into password fields is never recorded.").width(520.0).fit().body_padded(true).open(true).on_close(close).child(body).footer(row().w_full().padding(16.0).justify_end().child(done)).build(ui.k, layer);
+}
+
+pub fn view(ui: &Ui, layer: &mut Vec<El>) {
+    match &ui.s.modal {
+        None => {}
+        Some(Modal::Report(r)) => report(ui, r, layer),
+        Some(Modal::NewSop(n)) => new_sop(ui, n, layer),
+        Some(Modal::AddGuides { sop, section, picked }) => add_guides(ui, sop, section, picked, layer),
+        Some(Modal::Confirm(c)) => confirm(ui, c, layer),
+        Some(Modal::Connect) => connect(ui, layer),
+    }
+}
