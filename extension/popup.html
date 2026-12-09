@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OpenScribe Capture</title>
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <div class="mark">O</div>
+    <div class="grow">
+      <h1>OpenScribe Capture</h1>
+      <p id="status" class="status"><span class="dot"></span><span id="status-text">Checking…</span></p>
+    </div>
+    <button id="gear" class="icon" title="Connection settings" aria-label="Connection settings">⚙</button>
+  </header>
+
+  <section id="pair" hidden>
+    <p class="muted">Paste the pairing token from OpenScribe → Settings → Browser capture.</p>
+    <label>Pairing token<input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="32 characters"></label>
+    <label>Port<input id="port" type="number" min="1024" max="65535" value="7457"></label>
+    <button id="save" class="primary">Connect</button>
+  </section>
+
+  <section id="idle" hidden>
+    <p class="muted">Do the task once. Every click becomes a step with a screenshot. Password fields are never recorded.</p>
+    <button id="start" class="primary record"><span class="rec"></span>Start capture</button>
+  </section>
+
+  <section id="live" hidden>
+    <div class="live"><span class="pulse"></span><strong id="count">0 steps</strong><span class="muted">captured so far</span></div>
+    <button id="stop" class="primary">Stop and open in OpenScribe</button>
+  </section>
+
+  <p id="error" class="error" hidden></p>
+  <script src="popup.js" type="module"></script>
+</body>
+</html>

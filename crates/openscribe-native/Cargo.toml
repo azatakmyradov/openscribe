@@ -1,0 +1,29 @@
+[package]
+name = "openscribe-native"
+description = "Desktop-wide capture for OpenScribe on macOS and Windows: clicks, element names and screenshots."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+xcap = "0.9.11"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSRunningApplication", "NSWorkspace"] }
+objc2-application-services = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-foundation = "0.3"
