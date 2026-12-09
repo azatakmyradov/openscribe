@@ -304,7 +304,7 @@ pub fn view(ui: &Ui, id: &str, layer: &mut Vec<El>) -> El {
         body = body.child(
             rune_kit::Callout::success()
                 .title(format!("Approved · v{}", sop.version))
-                .description("Edits move this SOP back to draft as the next minor version when you choose Back to draft.")
+                .description("Editing this SOP, or a guide it uses, moves it back to draft as the next minor version.")
                 .build(ui.k),
         );
     }

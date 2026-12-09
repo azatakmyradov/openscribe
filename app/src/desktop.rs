@@ -105,6 +105,16 @@ pub fn event(action: &Action) -> Event {
     }
 }
 
+fn redactions(shot: Option<&openscribe_native::Shot>, private_target: Option<Rect>) -> Vec<Rect> {
+    let mut out: Vec<Rect> = shot.map_or_else(Vec::new, |s| s.masks.iter().map(|&[x, y, w, h]| Rect { x, y, w, h }).collect());
+    if let Some(t) = private_target
+        && !out.iter().any(|r| (r.x - t.x).abs() < 1e-4 && (r.y - t.y).abs() < 1e-4 && (r.w - t.w).abs() < 1e-4 && (r.h - t.h).abs() < 1e-4)
+    {
+        out.push(t);
+    }
+    out
+}
+
 pub fn step(media: &Path, action: &Action) -> Result<Step, String> {
     let target = action.shot.as_ref().and_then(|s| s.target).map(|[x, y, w, h]| Rect { x, y, w, h });
     let private = action.element.sensitive && action.element.role.is_text();
@@ -116,7 +126,7 @@ pub fn step(media: &Path, action: &Action) -> Result<Step, String> {
             image: shot.map(|s| s.jpeg.as_slice()),
             click: shot.and_then(|s| s.click),
             target,
-            redactions: shot.map_or_else(Vec::new, |s| s.masks.iter().map(|&[x, y, w, h]| Rect { x, y, w, h }).collect()).into_iter().chain(target.filter(|_| private)).collect(),
+            redactions: redactions(shot, target.filter(|_| private)),
             at: Some(action.at),
         },
     )

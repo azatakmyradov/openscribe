@@ -115,8 +115,9 @@ struct Open {
     in_flight: usize,
 }
 
-fn field_key(t: &describe::Target) -> String {
-    format!("{}\u{1f}{}\u{1f}{}", t.label, t.name, t.placeholder)
+fn field_key(t: &describe::Target) -> Option<String> {
+    let named = !(t.label.is_empty() && t.name.is_empty() && t.placeholder.is_empty());
+    named.then(|| format!("{}\u{1f}{}\u{1f}{}\u{1f}{}", t.tag, t.label, t.name, t.placeholder))
 }
 
 fn now_ms() -> u64 {
@@ -131,7 +132,7 @@ impl Open {
 
 enum Route {
     Missing,
-    Paused,
+    Paused { tainted: bool },
     Guide { guide: Id, keep_image: bool, private: bool, joined: bool },
 }
 
@@ -231,18 +232,17 @@ impl Sessions {
                 return Route::Missing;
             }
         }
-        let typed = matches!(input.event.kind, EventKind::Input | EventKind::Select);
+        let typed = input.event.kind == EventKind::Input;
+        let key = typed.then(|| field_key(&input.event.target)).flatten();
         if o.paused_during(input.since.unwrap_or(at).min(at), at) {
-            if typed {
-                let key = field_key(&input.event.target);
-                o.tainted.insert(key);
-            }
-            return Route::Paused;
+            let tainted = key.is_some();
+            o.tainted.extend(key);
+            return Route::Paused { tainted };
         }
         let start = input.shot_start.unwrap_or(at);
         let end = input.shot_end.unwrap_or(start).max(start);
         let after_stop = closing.is_some_and(|stopped| end >= stopped);
-        let private = typed && o.tainted.contains(&field_key(&input.event.target));
+        let private = key.is_some_and(|k| o.tainted.contains(&k));
         o.in_flight += 1;
         Route::Guide { guide: joined, keep_image: !o.paused_during(start, end) && !after_stop, private, joined: true }
     }
@@ -356,7 +356,7 @@ fn handle(ctx: &Ctx, mut req: Request) {
             let mut input = input;
             let guide = match ctx.sessions.route(id, &input) {
                 Route::Missing => return reply(req, 404, json!({ "error": "no such recording" })),
-                Route::Paused => return reply(req, 202, json!({ "paused": true })),
+                Route::Paused { tainted } => return reply(req, 202, json!({ "paused": true, "taint": tainted })),
                 Route::Guide { guide, keep_image, private, joined } => {
                     if !keep_image {
                         input.screenshot = None;
@@ -365,11 +365,14 @@ fn handle(ctx: &Ctx, mut req: Request) {
                         input.event.target.sensitive = true;
                         input.event.value.clear();
                         input.masks.extend(input.rect);
+                        if input.rect.is_none() {
+                            input.screenshot = None;
+                        }
                     }
-                    (guide, joined)
+                    (guide, joined, private)
                 }
             };
-            let (guide, joined) = guide;
+            let (guide, joined, private) = guide;
             let built = build_step(ctx, input);
             let step_id = built.as_ref().map(|step| step.id.clone()).map_err(Clone::clone);
             if let Ok(step) = built {
@@ -379,7 +382,7 @@ fn handle(ctx: &Ctx, mut req: Request) {
                 ctx.sessions.landed();
             }
             match step_id {
-                Ok(step_id) => reply(req, 201, json!({ "step_id": step_id })),
+                Ok(step_id) => reply(req, 201, json!({ "step_id": step_id, "taint": private })),
                 Err(e) => reply(req, 400, json!({ "error": e })),
             }
         }
@@ -620,11 +623,13 @@ mod tests {
         let joined = res["guide_id"].as_str().unwrap().to_string();
         let note = |value: &str, at: u64| json!({ "kind": "input", "value": value, "at": at, "target": { "tag": "textarea", "label": "Note" }, "rect": { "x": 0, "y": 0, "w": 50, "h": 10 }, "viewport": { "x": 0, "y": 0, "w": 100, "h": 50 } }).to_string();
         sessions.set_paused(true);
-        assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &note("private", now_ms())).0, 202);
+        let (status, res) = http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &note("private", now_ms()));
+        assert_eq!((status, res["taint"].as_bool()), (202, Some(true)));
         std::thread::sleep(std::time::Duration::from_millis(5));
         sessions.set_paused(false);
         std::thread::sleep(std::time::Duration::from_millis(5));
-        assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &note("private and more", now_ms())).0, 201);
+        let (status, res) = http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &note("private and more", now_ms()));
+        assert_eq!((status, res["taint"].as_bool()), (201, Some(true)));
         let Capture::Step { step, .. } = rx.recv().unwrap() else { panic!() };
         assert!(!step.text.contains("private"), "{}", step.text);
         assert!(sessions.settled());

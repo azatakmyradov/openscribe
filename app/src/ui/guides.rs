@@ -5,7 +5,7 @@ use rune_kit::{Badge, BadgeVariant, TextInput};
 
 use super::Ui;
 use super::common::{self, page, plural};
-use crate::state::{App, Modal, Screen};
+use crate::state::{App, Screen};
 use crate::theme;
 
 pub const CARD_W: f32 = 236.0;
@@ -66,7 +66,14 @@ pub fn view(ui: &Ui, _layer: &mut Vec<El>) -> El {
         .key("guide-search");
     let actions = row()
         .gap(8.0)
-        .child(common::secondary(ui, "Record", Some(&theme::RECORD), |s: &mut App| s.modal = Some(Modal::Connect)))
+        .child(
+            rune_kit::Button::new("Record")
+                .variant(rune_kit::ButtonVariant::Outline)
+                .icon(&theme::RECORD)
+                .on_press(|s: &mut App, tx: &mut rune::Tx| s.start_recording(tx))
+                .build(ui.k)
+                .key("guides-record"),
+        )
         .child(common::primary(ui, "New guide", Some(&rune_kit::glyphs::PLUS), |s: &mut App| s.new_guide()));
     let body = if s.lib.guides.is_empty() {
         common::empty(

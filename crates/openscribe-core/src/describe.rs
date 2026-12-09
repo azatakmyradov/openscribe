@@ -107,6 +107,7 @@ pub fn describe(e: &Event) -> String {
         EventKind::Input if t.sensitive => format!("Enter your {} into {}", if t.r#type == "password" { "password" } else { "details" }, named("the field")),
         EventKind::Input if e.value.trim().is_empty() => format!("Clear {}", named("the field")),
         EventKind::Input => format!("Type \"{}\" into {}", tidy(&e.value), named("the field")),
+        EventKind::Select if t.sensitive || e.value.trim().is_empty() => format!("Choose an option from {}", named("the dropdown")),
         EventKind::Select => match name {
             Some(n) => format!("Select **{}** from **{n}**", tidy(&e.value)),
             None => format!("Select **{}**", tidy(&e.value)),
@@ -192,6 +193,8 @@ mod tests {
         let mut e = ev(EventKind::Select, sel);
         e.value = "Canada".into();
         assert_eq!(describe(&e), "Select **Canada** from **Country**");
+        e.value.clear();
+        assert_eq!(describe(&e), "Choose an option from **Country**");
         let mut k = ev(EventKind::Key, Target::default());
         k.key = "Enter".into();
         assert_eq!(describe(&k), "Press **Enter**");

@@ -61,7 +61,12 @@ async function frontmost(rec, windowId, url) {
   return !!tab?.active && tab.windowId === windowId && (!url || tab.url === url);
 }
 
-const pageMasks = (tabId) => chrome.tabs.sendMessage(tabId, { type: 'page' }, { frameId: 0 }).catch(() => null);
+const pageMasks = async (tabId) => {
+  const rec = await recording();
+  return chrome.tabs.sendMessage(tabId, { type: 'page', tainted: rec?.tainted || [] }, { frameId: 0 }).catch(() => null);
+};
+
+const fieldKey = (t = {}) => (t.label || t.name || t.placeholder ? [t.tag, t.label, t.name, t.placeholder].join('\u001f') : null);
 
 async function screenshot(rec, windowId, at, url) {
   const wait = lastShot + SHOT_GAP_MS - Date.now();
@@ -97,6 +102,8 @@ async function sendStep(rec, event, windowId) {
   }
   if (shot) body.viewport = shot.viewport;
   const saved = await api(`/v1/sessions/${rec.guideId}/steps`, body);
+  const key = saved.taint ? fieldKey(step.target) : null;
+  if (key) await update(rec.guideId, (r) => ({ ...r, tainted: [...new Set([...(r.tainted || []), key])] }));
   if (!saved.paused) await update(rec.guideId, (r) => ({ ...r, steps: r.steps + 1 }));
 }
 
@@ -169,6 +176,12 @@ chrome.tabs.onUpdated.addListener(async (tabId, info) => {
     const now = await chrome.tabs.get(tabId).catch(() => null);
     if (ok && now?.status === 'complete' && now.url === before?.url) await setInjected(rec.guideId, true);
   }
+});
+
+chrome.webNavigation.onCompleted.addListener(async ({ tabId, frameId }) => {
+  const rec = await recording();
+  if (!rec || rec.tabId !== tabId || frameId === 0) return;
+  await chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, files: ['content.js'] }).catch(() => {});
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {

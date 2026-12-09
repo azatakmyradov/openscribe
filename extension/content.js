@@ -47,7 +47,7 @@
       role: el.getAttribute('role') || '',
       type: (el.getAttribute('type') || '').toLowerCase(),
       label: clean(labelText(el)),
-      text: isField ? '' : clean(el.innerText || el.value || ''),
+      text: isField || el.isContentEditable ? '' : clean(el.innerText || el.value || ''),
       placeholder: clean(el.getAttribute('placeholder')),
       name: clean(el.getAttribute('name')),
       title: clean(el.getAttribute('title')),
@@ -70,10 +70,19 @@
     }
   }
 
-  function masks(doc = document, dx = 0, dy = 0, out = []) {
+  const fieldKey = (el) => {
+    const t = target(el);
+    return t.label || t.name || t.placeholder ? [t.tag, t.label, t.name, t.placeholder].join('\u001f') : null;
+  };
+  const editableRoot = (el) => el.isContentEditable && !el.parentElement?.isContentEditable;
+
+  function masks(tainted = new Set(), doc = document, dx = 0, dy = 0, out = []) {
     const all = [...deep(doc)];
-    for (const el of all.filter((e) => e.tagName === 'INPUT' || e.tagName === 'TEXTAREA')) {
-      if (!isSensitive(el) || !el.value) continue;
+    for (const el of all.filter((e) => e.tagName === 'INPUT' || e.tagName === 'TEXTAREA' || editableRoot(e))) {
+      const filled = editableRoot(el) ? clean(el.innerText) : el.value;
+      if (!filled) continue;
+      const sensitive = !editableRoot(el) && isSensitive(el);
+      if (!sensitive && !tainted.has(fieldKey(el))) continue;
       const r = el.getBoundingClientRect();
       const at = { left: r.left + dx, top: r.top + dy, right: r.right + dx, bottom: r.bottom + dy, width: r.width, height: r.height };
       if (visible(at)) out.push({ x: at.left, y: at.top, w: at.width, h: at.height });
@@ -89,7 +98,7 @@
       } catch {
         inner = null;
       }
-      if (inner && !scaled) masks(inner, at.left + frame.clientLeft, at.top + frame.clientTop, out);
+      if (inner && !scaled) masks(tainted, inner, at.left + frame.clientLeft, at.top + frame.clientTop, out);
       else out.push({ x: at.left, y: at.top, w: at.width, h: at.height });
     }
     return out;
@@ -185,7 +194,7 @@
   );
 
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
-    if (top && msg?.type === 'page') reply({ masks: masks(), viewport: { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight } });
+    if (top && msg?.type === 'page') reply({ masks: masks(new Set(msg.tainted || [])), viewport: { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight } });
   });
 
   const editing = new WeakMap();

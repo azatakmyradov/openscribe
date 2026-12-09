@@ -161,13 +161,17 @@ fn guarded(mut element: Element) -> Element {
     element
 }
 
+fn has_text(element: &Element) -> bool {
+    element.value.as_deref().is_some_and(|v| !v.trim().is_empty())
+}
+
 fn wall_ms(at: Instant) -> u64 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     now.saturating_sub(at.elapsed().as_millis() as u64)
 }
 
 pub(crate) trait Backend {
-    type Handle;
+    type Handle: Clone;
     fn element_at(&self, x: f64, y: f64) -> Option<(Element, Self::Handle)>;
     fn focused(&self) -> Option<(Element, Self::Handle)>;
     fn read(&self, handle: &Self::Handle) -> Option<Element>;
@@ -243,7 +247,7 @@ struct Pipeline<'a, B: Backend, F: Fn(Action)> {
     editing: Option<(Element, B::Handle)>,
     scrubbed: bool,
     had_pause: bool,
-    protected: Vec<Bounds>,
+    protected: Vec<(Bounds, B::Handle)>,
     paused: bool,
     ignore: Vec<String>,
 }
@@ -261,6 +265,34 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
     fn baseline(&mut self, scrub: bool) {
         self.editing = self.backend.focused().map(|(e, h)| (guarded(e), h)).filter(|(e, _)| e.role.is_text() && e.pid != self.own);
         self.scrubbed = scrub;
+        if let Some((e, h)) = self.editing.clone()
+            && (e.sensitive || (scrub && self.had_pause && has_text(&e)))
+        {
+            self.protect(&e, h);
+        }
+    }
+
+    fn protect(&mut self, element: &Element, handle: B::Handle) {
+        if let Some(b) = element.bounds
+            && !self.protected.iter().any(|(p, _)| *p == b)
+        {
+            self.protected.push((b, handle));
+        }
+    }
+
+    fn live_masks(&mut self) -> Vec<Bounds> {
+        let backend = self.backend;
+        self.protected.retain_mut(|(bounds, handle)| match backend.read(handle) {
+            Some(e) if e.sensitive || has_text(&e) => match e.bounds {
+                Some(b) => {
+                    *bounds = b;
+                    true
+                }
+                None => false,
+            },
+            _ => false,
+        });
+        self.protected.iter().map(|(b, _)| *b).collect()
     }
 
     fn run(mut self, rx: mpsc::Receiver<Raw>) {
@@ -310,6 +342,9 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
                         let element = guarded(element);
                         if element.role.is_text() {
                             if self.allowed(element.pid).is_some() {
+                                if element.sensitive || (self.had_pause && has_text(&element)) {
+                                    self.protect(&element, handle.clone());
+                                }
                                 self.editing = Some((element, handle));
                                 self.scrubbed = false;
                             }
@@ -323,7 +358,8 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
                     },
                 };
                 let Some(app) = self.allowed(element.pid) else { return };
-                let shot = if at.elapsed() < STALE { self.backend.capture(x, y, element.bounds).map(|s| s.masked(&self.protected)) } else { None };
+                let masks = self.live_masks();
+                let shot = if at.elapsed() < STALE { self.backend.capture(x, y, element.bounds).map(|s| s.masked(&masks)) } else { None };
                 (self.sink)(Action { at: t, kind: Kind::Click, element, key: None, app, shot });
             }
             Raw::Key(Key::Tab, at) => {
@@ -356,9 +392,10 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
         }
     }
 
-    fn shot_of(&self, element: &Element) -> Option<Shot> {
+    fn shot_of(&mut self, element: &Element) -> Option<Shot> {
         let b = element.bounds?;
-        self.backend.capture(b.x + b.w / 2.0, b.y + b.h / 2.0, Some(b)).map(|s| Shot { click: None, ..s }.masked(&self.protected))
+        let masks = self.live_masks();
+        self.backend.capture(b.x + b.w / 2.0, b.y + b.h / 2.0, Some(b)).map(|s| Shot { click: None, ..s }.masked(&masks))
     }
 
     fn flush(&mut self, keep: bool, at: u64) -> Option<Element> {
@@ -371,11 +408,8 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
             if self.scrubbed || (self.had_pause && prefilled) {
                 element.sensitive = true;
             }
-            if element.sensitive
-                && let Some(b) = element.bounds
-                && !self.protected.contains(&b)
-            {
-                self.protected.push(b);
+            if element.sensitive {
+                self.protect(&element, handle.clone());
             }
             let shot = self.shot_of(&element);
             if element.sensitive || element.role == Role::TextArea {
@@ -402,6 +436,7 @@ mod tests {
         field: RefCell<Element>,
         owner: Option<u32>,
         slow: bool,
+        gone: std::cell::Cell<bool>,
     }
 
     impl Backend for Fake {
@@ -414,7 +449,7 @@ mod tests {
             Some((self.field.borrow().clone(), ()))
         }
         fn read(&self, _: &()) -> Option<Element> {
-            Some(self.field.borrow().clone())
+            (!self.gone.get()).then(|| self.field.borrow().clone())
         }
         fn app_name(&self, pid: u32) -> String {
             if pid == 2 { "Google Chrome".into() } else { "Ledger".into() }
@@ -607,6 +642,24 @@ mod tests {
         });
         assert_eq!(acts.len(), 3);
         assert!(acts.iter().all(|a| a.shot.as_ref().is_some_and(|s| s.masks == vec![[0.1, 0.1, 0.2, 0.1]])), "{:?}", acts.iter().map(|a| a.shot.as_ref().map(|s| s.masks.clone())).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn masks_follow_private_fields_and_drop_when_they_go() {
+        let at = |x: f64| Some(Bounds { x, y: 10.0, w: 20.0, h: 10.0 });
+        let fake = Fake {
+            at: vec![el(Role::TextField, "", 1), el(Role::Button, "Save", 1)],
+            field: RefCell::new(Element { value: Some("typed while paused".into()), bounds: at(10.0), ..el(Role::TextField, "Note", 1) }),
+            ..Fake::default()
+        };
+        let raws = vec![Raw::Pause(true, None), Raw::Pause(false, None), down(1.0), down(1.0), down(1.0)];
+        let acts = run(&fake, Box::new(|_, _| false), raws, |i| match i {
+            2 => fake.field.borrow_mut().bounds = at(50.0),
+            3 => fake.gone.set(true),
+            _ => {}
+        });
+        let masks: Vec<_> = acts.iter().map(|a| a.shot.as_ref().map(|s| s.masks.clone()).unwrap_or_default()).collect();
+        assert_eq!(masks, vec![vec![[0.1, 0.1, 0.2, 0.1]], vec![[0.5, 0.1, 0.2, 0.1]], vec![]]);
     }
 
     #[test]
