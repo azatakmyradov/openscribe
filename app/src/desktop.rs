@@ -1,0 +1,142 @@
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use openscribe_core::capture::{Capture, Sessions, StepParts, make_step};
+use openscribe_core::describe::{Event, EventKind, Target};
+use openscribe_core::model::{Guide, Id, Rect, Step};
+use openscribe_native::{Action, Kind, Recorder, Role};
+
+use crate::worker::{Inbox, Msg};
+
+pub const PLACEHOLDER_TITLE: &str = "Desktop recording";
+
+pub fn shortcut(action: &str) -> String {
+    if cfg!(target_os = "macos") { format!("⌥⌘{action}") } else { format!("Ctrl+Alt+{action}") }
+}
+
+pub struct Session {
+    pub guide: Id,
+    recorder: Recorder,
+}
+
+impl Session {
+    pub fn set_paused(&self, paused: bool) {
+        self.recorder.set_paused(paused);
+    }
+}
+
+pub fn start(media: &Path, sessions: &Arc<Sessions>, inbox: &Inbox) -> Result<Session, String> {
+    let mut guide = Guide::new(PLACEHOLDER_TITLE);
+    guide.recording = true;
+    let id = guide.id.clone();
+    let browser_busy = sessions.clone();
+    let skip = Box::new(move |_: u32, app: &str| openscribe_native::is_browser(app) && browser_busy.any_open());
+    let (out, media, gid, titled) = (inbox.clone(), media.to_path_buf(), id.clone(), AtomicBool::new(false));
+    let recorder = Recorder::start(skip, move |a| deliver(&out, &media, &gid, &titled, a))?;
+    inbox.push(Msg::Capture(Capture::Started(guide)));
+    sessions.attach_to(Some(id.clone()));
+    Ok(Session { guide: id, recorder })
+}
+
+pub fn stop(session: Session, sessions: &Sessions, inbox: &Inbox) {
+    let guide = session.guide.clone();
+    drop(session);
+    sessions.attach_to(None);
+    inbox.push(Msg::Capture(Capture::Finished { guide }));
+}
+
+fn deliver(inbox: &Inbox, media: &Path, guide: &Id, titled: &AtomicBool, action: Action) {
+    if !action.app.is_empty() && !titled.swap(true, Ordering::SeqCst) {
+        inbox.push(Msg::Retitle { guide: guide.clone(), title: format!("How to use {}", action.app), only_if: PLACEHOLDER_TITLE.into() });
+    }
+    match step(media, &action) {
+        Ok(step) => inbox.push(Msg::Capture(Capture::Step { guide: guide.clone(), step })),
+        Err(e) => inbox.push(Msg::Error(format!("Couldn't save a recorded step: {e}"))),
+    }
+}
+
+pub fn event(action: &Action) -> Event {
+    let e = &action.element;
+    let (tag, role, kind) = match e.role {
+        Role::Button => ("button", "", ""),
+        Role::Link => ("a", "link", ""),
+        Role::CheckBox => ("input", "checkbox", "checkbox"),
+        Role::Radio => ("input", "radio", "radio"),
+        Role::Tab => ("", "tab", ""),
+        Role::MenuItem => ("", "menuitem", ""),
+        Role::ListItem => ("", "option", ""),
+        Role::ComboBox => ("select", "", ""),
+        Role::TextField if e.sensitive => ("input", "textbox", "password"),
+        Role::TextField => ("input", "textbox", "text"),
+        Role::TextArea => ("textarea", "textbox", ""),
+        Role::Other => ("", "", ""),
+    };
+    Event {
+        kind: match action.kind {
+            Kind::Click => EventKind::Click,
+            Kind::Input => EventKind::Input,
+            Kind::Key => EventKind::Key,
+        },
+        target: Target { tag: tag.into(), role: role.into(), r#type: kind.into(), label: e.name.clone(), sensitive: e.sensitive, ..Target::default() },
+        value: e.value.clone().unwrap_or_default(),
+        key: action.key.clone().unwrap_or_default(),
+        url: String::new(),
+        page_title: action.app.clone(),
+    }
+}
+
+pub fn step(media: &Path, action: &Action) -> Result<Step, String> {
+    let shot = action.shot.as_ref();
+    make_step(
+        media,
+        StepParts {
+            event: &event(action),
+            image: shot.map(|s| s.jpeg.as_slice()),
+            click: shot.and_then(|s| s.click),
+            target: shot.and_then(|s| s.target).map(|[x, y, w, h]| Rect { x, y, w, h }),
+            redactions: Vec::new(),
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use openscribe_native::{Element, Shot};
+
+    use super::*;
+
+    fn action(kind: Kind, role: Role, name: &str) -> Action {
+        Action { kind, element: Element { role, name: name.into(), ..Element::default() }, key: None, app: "Ledger".into(), shot: None }
+    }
+
+    #[test]
+    fn native_actions_read_like_browser_steps() {
+        let text = |a: &Action| openscribe_core::describe::describe(&event(a));
+        assert_eq!(text(&action(Kind::Click, Role::Button, "Save")), "Click **Save**");
+        assert_eq!(text(&action(Kind::Click, Role::MenuItem, "Export…")), "Click **Export…**");
+        assert_eq!(text(&action(Kind::Click, Role::CheckBox, "Remember me")), "Toggle **Remember me**");
+        let mut typed = action(Kind::Input, Role::TextField, "Amount");
+        typed.element.value = Some("120".into());
+        assert_eq!(text(&typed), "Type \"120\" into **Amount**");
+        let mut secret = action(Kind::Input, Role::TextField, "Password");
+        secret.element.sensitive = true;
+        assert_eq!(text(&secret), "Enter your password into **Password**");
+        let mut key = action(Kind::Key, Role::Other, "");
+        key.key = Some("Ctrl+S".into());
+        assert_eq!(text(&key), "Press **Ctrl+S**");
+    }
+
+    #[test]
+    fn screenshots_and_click_positions_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut jpeg = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(8, 8, image::Rgb([9, 9, 9])).write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
+        let mut a = action(Kind::Click, Role::Button, "Save");
+        a.shot = Some(Shot { jpeg: jpeg.into_inner(), click: Some((0.25, 0.5)), target: Some([0.1, 0.2, 0.3, 0.1]) });
+        let s = step(dir.path(), &a).unwrap();
+        assert_eq!(s.click, Some((0.25, 0.5)));
+        assert_eq!(s.target, Some(Rect { x: 0.1, y: 0.2, w: 0.3, h: 0.1 }));
+        assert!(dir.path().join(s.image.unwrap()).exists());
+    }
+}

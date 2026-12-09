@@ -8,6 +8,7 @@ version.workspace = true
 rune = { workspace = true, default-features = true, features = ["native-file-dialog"] }
 rune-kit = { workspace = true }
 openscribe-core = { workspace = true }
+openscribe-native = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 [dev-dependencies]

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod desktop;
 mod scenes;
 mod state;
 mod theme;
@@ -23,7 +24,9 @@ fn setup(s: &mut App, waker: Waker) {
         return;
     }
     let inbox = worker::Inbox::new(waker);
-    s.worker = Some(worker::start(worker::data_dir(), inbox.clone()));
+    let (worker, thread) = worker::start(worker::data_dir(), inbox.clone());
+    s.worker = Some(worker);
+    s.worker_thread = thread;
     s.inbox = Some(inbox);
 }
 
@@ -35,6 +38,12 @@ fn poll(s: &mut App, t: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     s.wall = wall;
+    if openscribe_native::SUPPORTED && s.permissions_needed && (matches!(s.modal, Some(state::Modal::Permissions)) || s.screen == state::Screen::Settings) {
+        let now = state::Permissions::check();
+        changed |= now != s.permissions;
+        s.permissions = now;
+        tx.wake_at(t + 1.0);
+    }
     if let Some(n) = &s.notice {
         if n.until <= t {
             s.notice = None;
@@ -81,5 +90,12 @@ fn main() {
         scenes: scenes::SCENES,
         ..AppSpec::new("OpenScribe", (1240.0, 820.0), state::init, ui::view)
     };
-    rune::App::new(spec).chrome(chrome).run();
+    rune::App::new(spec)
+        .chrome(chrome)
+        .global_shortcut_named("mod+alt+r", "record", "Start or stop recording", |s: &mut App, tx: &mut Tx| {
+            if s.recording().is_some() { s.stop_recording(tx) } else { s.start_recording(tx) }
+        })
+        .global_shortcut_named("mod+alt+p", "pause", "Pause or resume recording", |s: &mut App, _: &mut Tx| s.toggle_pause())
+        .on_quit(|s: &mut App, _: &mut Tx| s.shut_down())
+        .run();
 }

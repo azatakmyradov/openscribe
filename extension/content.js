@@ -61,11 +61,23 @@
     return { x: r.left, y: r.top, w: r.width, h: r.height };
   }
 
+  function masks() {
+    const out = [];
+    for (const el of document.querySelectorAll('input,textarea')) {
+      if (!isSensitive(el) || !el.value) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < window.innerHeight && r.left < window.innerWidth) out.push(box(el));
+    }
+    return out;
+  }
+
   function send(kind, el, extra = {}) {
     const event = {
       kind,
+      at: Date.now(),
       target: target(el),
       rect: box(el),
+      masks: masks(),
       viewport: { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight },
       url: location.href,
       page_title: document.title,
@@ -112,6 +124,31 @@
       } else if (isTextField(el)) {
         send('input', el, { value: isSensitive(el) ? '' : clean(el.value) });
       }
+    },
+    true,
+  );
+
+  const editing = new WeakMap();
+  const editHost = (el) => (el instanceof HTMLElement && el.isContentEditable ? el.closest('[contenteditable]:not([contenteditable=false])') || el : null);
+
+  document.addEventListener(
+    'focusin',
+    (e) => {
+      const host = editHost(e.target);
+      if (host && !editing.has(host)) editing.set(host, host.innerText);
+    },
+    true,
+  );
+
+  document.addEventListener(
+    'focusout',
+    (e) => {
+      if (!e.isTrusted) return;
+      const host = editHost(e.target);
+      if (!host || !editing.has(host)) return;
+      const before = editing.get(host);
+      editing.delete(host);
+      if (host.innerText !== before && clean(host.innerText)) send('input', host, { value: clean(host.innerText) });
     },
     true,
   );

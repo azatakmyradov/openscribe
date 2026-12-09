@@ -1,10 +1,10 @@
 use std::sync::mpsc::{Receiver, channel};
 
 use openscribe_core::capture::Capture;
-use openscribe_core::model::{FeedbackKind, Guide, SectionBody, Step, StepKind};
+use openscribe_core::model::{FeedbackKind, Guide, SectionBody, SopStatus, Step, StepKind};
 
-use crate::state::{App, Field, Modal, Screen, init};
-use crate::worker::{Cmd, Msg};
+use crate::state::{App, Field, Meta, Modal, Screen, init};
+use crate::worker::{Cmd, Desktop, Msg};
 
 fn app() -> (App, Receiver<Cmd>) {
     let mut s = init();
@@ -62,6 +62,8 @@ fn editing_commits_on_navigation_and_trims() {
     s.new_guide();
     let Screen::Guide(id) = s.screen.clone() else { panic!("new guide not opened") };
     assert!(s.is_editing(&Field::GuideTitle));
+    let title = &s.editing.as_ref().unwrap().edit;
+    assert_eq!((title.anchor, title.focus), (0, "Untitled guide".len()));
     s.editing.as_mut().unwrap().edit = rune::TextEdit::new("  Invite a teammate  ");
     s.go(Screen::Guides);
     assert!(s.editing.is_none());
@@ -102,4 +104,58 @@ fn redactions_ignore_slivers() {
     assert_eq!(s.lib.guide(&id).unwrap().steps[0].redactions.len(), 1);
     s.clear_redactions(&id, &step);
     assert!(s.lib.guide(&id).unwrap().steps[0].redactions.is_empty());
+}
+
+#[test]
+fn editing_an_approved_sop_reopens_it_as_a_draft() {
+    let (mut s, rx) = app();
+    s.open_new_sop(Vec::new());
+    if let Some(Modal::NewSop(n)) = &mut s.modal {
+        n.title = rune::TextEdit::new("Refunds");
+    }
+    s.create_sop();
+    let Screen::Sop(id) = s.screen.clone() else { panic!("SOP not opened") };
+    s.set_sop_status(&id, SopStatus::Approved);
+    assert_eq!(s.lib.sop(&id).unwrap().version, "1.0");
+    sent(&rx);
+
+    s.focus_field(Field::SopMeta(Meta::Owner));
+    s.editing.as_mut().unwrap().edit = rune::TextEdit::new("Finance");
+    s.commit_edit();
+    let sop = s.lib.sop(&id).unwrap();
+    assert_eq!((sop.status, sop.version.as_str(), sop.owner.as_str()), (SopStatus::Draft, "1.1", "Finance"));
+    assert!(sent(&rx).iter().any(|c| matches!(c, Cmd::SaveSop(x) if x.status == SopStatus::Draft)));
+    s.set_sop_status(&id, SopStatus::InReview);
+    assert_eq!(s.lib.sop(&id).unwrap().status, SopStatus::InReview);
+}
+
+#[test]
+fn recordings_cut_off_by_a_restart_are_finished() {
+    let (mut s, rx) = app();
+    let mut g = Guide::new("Half done");
+    g.recording = true;
+    let id = g.id.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let (_, mut ready) = crate::worker::open(dir.path()).unwrap();
+    ready.lib.guides.push(g);
+    s.apply_ready(ready);
+    assert!(!s.lib.guide(&id).unwrap().recording);
+    assert!(sent(&rx).iter().any(|c| matches!(c, Cmd::SaveGuide(x) if x.id == id && !x.recording)));
+}
+
+#[test]
+fn desktop_recordings_take_the_first_apps_name() {
+    let (mut s, _rx) = app();
+    let mut g = Guide::new(crate::desktop::PLACEHOLDER_TITLE);
+    g.recording = true;
+    let id = g.id.clone();
+    s.handle(Msg::Capture(Capture::Started(g)));
+    s.handle(Msg::Desktop(Desktop::Recording { guide: id.clone(), paused: false }));
+    assert_eq!(s.recording(), Some((&id, false)));
+    let retitle = |title: &str| Msg::Retitle { guide: id.clone(), title: title.into(), only_if: crate::desktop::PLACEHOLDER_TITLE.into() };
+    s.handle(retitle("How to use Ledger"));
+    s.handle(retitle("How to use Mail"));
+    assert_eq!(s.lib.guide(&id).unwrap().title, "How to use Ledger");
+    s.handle(Msg::Desktop(Desktop::Idle));
+    assert_eq!(s.recording(), None);
 }

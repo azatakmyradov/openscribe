@@ -18,21 +18,23 @@ enum Block {
 }
 
 struct Doc {
+    base: String,
     title: String,
     subtitle: String,
     blocks: Vec<Block>,
 }
 
 const ACCENT: Rgba<u8> = Rgba([79, 70, 229, 255]);
+const REDACTED: Rgba<u8> = Rgba([82, 82, 91, 255]);
 
-/// The screenshot as it should leave the app: redactions pixelated past reading, the clicked
+/// The screenshot as it should leave the app: redactions covered, the clicked
 /// element outlined and the click ringed.
 pub fn render_step_image(media: &Path, step: &Step) -> Result<Option<Vec<u8>>> {
     let Some(name) = step.image.as_deref() else { return Ok(None) };
     let bytes = std::fs::read(media.join(name)).map_err(|e| format!("{name}: {e}"))?;
     let mut img = image::load_from_memory(&bytes).map_err(|e| format!("{name}: {e}"))?.to_rgba8();
     for r in &step.redactions {
-        pixelate(&mut img, *r);
+        cover(&mut img, *r);
     }
     if let Some(t) = step.target.filter(|t| !t.is_empty()) {
         outline(&mut img, t);
@@ -55,34 +57,12 @@ fn px(img: &RgbaImage, r: crate::model::Rect) -> (u32, u32, u32, u32) {
     (x0, y0, x1, y1)
 }
 
-fn pixelate(img: &mut RgbaImage, r: crate::model::Rect) {
+fn cover(img: &mut RgbaImage, r: crate::model::Rect) {
     let (x0, y0, x1, y1) = px(img, r);
-    let cell = 12;
-    let mut by = y0;
-    while by < y1 {
-        let mut bx = x0;
-        while bx < x1 {
-            let (ex, ey) = ((bx + cell).min(x1), (by + cell).min(y1));
-            let mut sum = [0u64; 4];
-            let mut n = 0u64;
-            for y in by..ey {
-                for x in bx..ex {
-                    let p = img.get_pixel(x, y).0;
-                    for c in 0..4 {
-                        sum[c] += u64::from(p[c]);
-                    }
-                    n += 1;
-                }
-            }
-            let avg = Rgba(sum.map(|s| (s / n.max(1)) as u8));
-            for y in by..ey {
-                for x in bx..ex {
-                    img.put_pixel(x, y, avg);
-                }
-            }
-            bx += cell;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            img.put_pixel(x, y, REDACTED);
         }
-        by += cell;
     }
 }
 
@@ -146,7 +126,7 @@ fn guide_doc(g: &Guide, media: &Path) -> Result<Doc> {
     }
     guide_blocks(g, media, &mut blocks)?;
     let subtitle = format!("{} steps · updated {}", g.action_count(), date(g.updated));
-    Ok(Doc { title: g.title.clone(), subtitle, blocks })
+    Ok(Doc { base: slug(&g.title), title: g.title.clone(), subtitle, blocks })
 }
 
 fn sop_doc(lib: &Library, sop: &Sop, media: &Path) -> Result<Doc> {
@@ -183,7 +163,7 @@ fn sop_doc(lib: &Library, sop: &Sop, media: &Path) -> Result<Doc> {
     blocks.push(Block::Heading("Revision history".into()));
     blocks.push(Block::Revisions(sop.revisions.iter().map(|r| (r.version.clone(), date(r.date), r.note.clone())).collect()));
     let subtitle = if sop.code.trim().is_empty() { "Standard operating procedure".into() } else { format!("Standard operating procedure · {}", sop.code) };
-    Ok(Doc { title: sop.title.clone(), subtitle, blocks })
+    Ok(Doc { base: format!("{}-sop", slug(&sop.title)), title: sop.title.clone(), subtitle, blocks })
 }
 
 pub fn slug(s: &str) -> String {
@@ -207,21 +187,37 @@ fn callout(kind: StepKind) -> Option<(&'static str, &'static str)> {
     }
 }
 
+fn md_literal(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if "\\`*_[]<>#!|~".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn md_text(s: &str) -> String {
+    s.split("**").map(md_literal).collect::<Vec<_>>().join("**")
+}
+
 fn to_markdown(doc: &Doc, image_dir: &str, images: &mut Vec<(String, Vec<u8>)>) -> String {
-    let mut md = format!("# {}\n\n_{}_\n", doc.title, doc.subtitle);
+    let mut md = format!("# {}\n\n_{}_\n", md_literal(&doc.title), md_literal(&doc.subtitle));
     for b in &doc.blocks {
         md.push('\n');
         match b {
             Block::Meta(rows) => {
                 md.push_str("| | |\n|---|---|\n");
                 for (k, v) in rows {
-                    md.push_str(&format!("| **{k}** | {} |\n", v.replace('|', "\\|")));
+                    md.push_str(&format!("| **{k}** | {} |\n", md_literal(v)));
                 }
             }
-            Block::Heading(h) => md.push_str(&format!("## {h}\n")),
-            Block::Text(t) => md.push_str(&format!("{t}\n")),
-            Block::Step { kind: StepKind::Heading, text, .. } => md.push_str(&format!("### {}\n", plain(text))),
+            Block::Heading(h) => md.push_str(&format!("## {}\n", md_literal(h))),
+            Block::Text(t) => md.push_str(&format!("{}\n", md_text(t))),
+            Block::Step { kind: StepKind::Heading, text, .. } => md.push_str(&format!("### {}\n", md_literal(&plain(text)))),
             Block::Step { number, kind, text, image } => {
+                let text = &md_text(text);
                 match (callout(*kind), number) {
                     (Some((tag, _)), _) => md.push_str(&format!("> [!{tag}]\n> {text}\n")),
                     (None, Some(n)) => md.push_str(&format!("**{n}.** {text}\n")),
@@ -229,14 +225,14 @@ fn to_markdown(doc: &Doc, image_dir: &str, images: &mut Vec<(String, Vec<u8>)>) 
                 }
                 if let Some(bytes) = image {
                     let name = format!("step-{:03}.png", images.len() + 1);
-                    md.push_str(&format!("\n![{}]({image_dir}/{name})\n", plain(text).replace(['[', ']'], "")));
+                    md.push_str(&format!("\n![{}]({image_dir}/{name})\n", plain(text).replace(['[', ']', '\\'], "")));
                     images.push((name, bytes.clone()));
                 }
             }
             Block::Revisions(rows) => {
                 md.push_str("| Version | Date | Change |\n|---|---|---|\n");
                 for (v, d, n) in rows {
-                    md.push_str(&format!("| {v} | {d} | {n} |\n"));
+                    md.push_str(&format!("| {} | {d} | {} |\n", md_literal(v), md_literal(n)));
                 }
             }
         }
@@ -349,7 +345,7 @@ fn to_html(doc: &Doc) -> String {
 }
 
 fn write_markdown(doc: &Doc, out_dir: &Path) -> Result<PathBuf> {
-    let base = slug(&doc.title);
+    let base = &doc.base;
     let image_dir = format!("{base}-images");
     let mut images = Vec::new();
     let md = to_markdown(doc, &image_dir, &mut images);
@@ -368,7 +364,7 @@ fn write_markdown(doc: &Doc, out_dir: &Path) -> Result<PathBuf> {
 
 fn write_html(doc: &Doc, out_dir: &Path) -> Result<PathBuf> {
     std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
-    let path = out_dir.join(format!("{}.html", slug(&doc.title)));
+    let path = out_dir.join(format!("{}.html", doc.base));
     std::fs::write(&path, to_html(doc)).map_err(|e| e.to_string())?;
     Ok(path)
 }
@@ -407,6 +403,7 @@ pub fn export_sop(lib: &Library, sop: &Sop, media: &Path, out_dir: &Path, format
 /// The guide as Markdown text without images, for the clipboard.
 pub fn guide_text(g: &Guide) -> String {
     let doc = Doc {
+        base: String::new(),
         title: g.title.clone(),
         subtitle: format!("{} steps", g.action_count()),
         blocks: g
@@ -456,7 +453,17 @@ mod tests {
         assert_ne!(original.get_pixel(0, 0), original.get_pixel(11, 11));
         assert_eq!(img.get_pixel(199, 99), original.get_pixel(199, 99));
         assert_ne!(img.get_pixel(100, 50), original.get_pixel(100, 50));
+        assert_eq!(*img.get_pixel(30, 30), REDACTED);
         assert_eq!(render_step_image(dir.path(), &g.steps[1]).unwrap(), None);
+    }
+
+    #[test]
+    fn markdown_keeps_captured_text_literal() {
+        let mut g = Guide::new("Pay [now](https://evil.example)");
+        g.steps.push(Step::new(StepKind::Action, "Type \"<img src=x>\" into **Note_1**"));
+        let text = guide_text(&g);
+        assert!(text.starts_with("# Pay \\[now\\](https://evil.example)"));
+        assert!(text.contains("**1.** Type \"\\<img src=x\\>\" into **Note\\_1**"));
     }
 
     #[test]
@@ -467,7 +474,7 @@ mod tests {
         let path = export_guide(&g, dir.path(), &out, Format::Markdown).unwrap();
         assert_eq!(path.file_name().unwrap(), "invite-a-teammate.md");
         let md = std::fs::read_to_string(&path).unwrap();
-        assert!(md.starts_with("# Invite a <teammate>\n\n_2 steps"));
+        assert!(md.starts_with("# Invite a \\<teammate\\>\n\n_2 steps"));
         assert!(md.contains("**1.** Click **Invite**\n\n![Click Invite](invite-a-teammate-images/step-001.png)"));
         assert!(md.contains("> [!TIP]\n> Admins can invite in bulk"));
         assert!(md.contains("**2.** Press **Enter**"));
@@ -499,11 +506,12 @@ mod tests {
         crate::sop::set_status(&mut sop, crate::model::SopStatus::Approved);
         let lib = Library { guides: vec![g, g2], ..Library::default() };
         let md_path = export_sop(&lib, &sop, dir.path(), dir.path(), Format::Markdown).unwrap();
+        assert_eq!(md_path.file_name().unwrap(), "team-onboarding-sop.md");
         let md = std::fs::read_to_string(md_path).unwrap();
         assert!(md.contains("| **Owner** | People Ops |"));
         assert!(md.contains("| **Status** | Approved |"));
         assert!(md.contains("| **Next review** |"));
-        assert!(md.contains("## Procedure\n\n### Part 1: Invite a <teammate>"));
+        assert!(md.contains("## Procedure\n\n### Part 1: Invite a \\<teammate\\>"));
         assert!(md.contains("### Part 2: Second"));
         assert!(md.contains("| 1.0 |"));
         let html = std::fs::read_to_string(export_sop(&lib, &sop, dir.path(), dir.path(), Format::Html).unwrap()).unwrap();

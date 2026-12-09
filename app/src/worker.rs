@@ -1,12 +1,15 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
-use openscribe_core::capture::{self, Capture, CaptureServer};
+use openscribe_core::capture::{self, Capture, CaptureServer, Sessions};
 use openscribe_core::export::{self, Format};
 use openscribe_core::model::{Feedback, Guide, Id, Library, Sop, Step, StepKind};
 use openscribe_core::store::{Store, put_media};
 use rune::Waker;
+
+use crate::desktop;
 
 pub enum Cmd {
     SaveGuide(Guide),
@@ -20,6 +23,15 @@ pub enum Cmd {
     ExportSop(Library, Sop, Format),
     Import { guide: Id, files: Vec<PathBuf> },
     Listen(u16),
+    Record,
+    Pause(bool),
+    StopRecording,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Desktop {
+    Idle,
+    Recording { guide: Id, paused: bool },
 }
 
 #[derive(Debug)]
@@ -29,6 +41,8 @@ pub enum Msg {
     Capture(Capture),
     Exported(Result<PathBuf, String>),
     Imported { guide: Id, steps: Vec<Step>, failed: usize },
+    Desktop(Desktop),
+    Retitle { guide: Id, title: String, only_if: String },
     Error(String),
 }
 
@@ -82,18 +96,21 @@ fn exports_dir(data: &Path) -> PathBuf {
     }
 }
 
-pub fn start(data: PathBuf, inbox: Inbox) -> Sender<Cmd> {
+pub fn start(data: PathBuf, inbox: Inbox) -> (Sender<Cmd>, Option<JoinHandle<()>>) {
     let (tx, rx) = channel();
     let spawned = std::thread::Builder::new().name("openscribe-store".into()).spawn(move || run(data, inbox, rx));
-    if let Err(e) = spawned {
+    if let Err(e) = &spawned {
         eprintln!("openscribe: can't start the store thread: {e}");
     }
-    tx
+    (tx, spawned.ok())
 }
 
 pub fn open(data: &Path) -> Result<(Store, Ready), String> {
     let store = Store::open(data)?;
     let lib = store.load()?;
+    if let Err(e) = store.sweep_media(&lib) {
+        eprintln!("openscribe: couldn't tidy the media folder: {e}");
+    }
     let token = match store.setting("token") {
         Some(t) => t,
         None => {
@@ -109,9 +126,9 @@ pub fn open(data: &Path) -> Result<(Store, Ready), String> {
     Ok((store, ready))
 }
 
-fn listen(port: u16, token: &str, media: &Path, inbox: &Inbox) -> Option<CaptureServer> {
+fn listen(port: u16, token: &str, media: &Path, sessions: &Arc<Sessions>, inbox: &Inbox) -> Option<CaptureServer> {
     let events = inbox.clone();
-    match capture::serve(port, token.to_string(), media.to_path_buf(), move |c| events.push(Msg::Capture(c))) {
+    match capture::serve(port, token.to_string(), media.to_path_buf(), sessions.clone(), move |c| events.push(Msg::Capture(c))) {
         Ok(server) => {
             inbox.push(Msg::Listening(Ok(server.port())));
             Some(server)
@@ -130,7 +147,9 @@ fn run(data: PathBuf, inbox: Inbox, rx: Receiver<Cmd>) {
     };
     let (token, media, exports, port) = (ready.token.clone(), ready.media.clone(), ready.exports.clone(), ready.port);
     inbox.push(Msg::Ready(Box::new(ready)));
-    let mut server = listen(port, &token, &media, &inbox);
+    let sessions = Arc::new(Sessions::default());
+    let mut server = listen(port, &token, &media, &sessions, &inbox);
+    let mut desktop: Option<desktop::Session> = None;
     let report = |r: Result<(), String>| {
         if let Err(e) = r {
             inbox.push(Msg::Error(e));
@@ -151,11 +170,38 @@ fn run(data: PathBuf, inbox: Inbox, rx: Receiver<Cmd>) {
                 let (steps, failed) = import(&media, &files);
                 inbox.push(Msg::Imported { guide, steps, failed });
             }
+            Cmd::Listen(port) if server.as_ref().is_some_and(|s| s.port() == port) => inbox.push(Msg::Listening(Ok(port))),
             Cmd::Listen(port) => {
                 drop(server.take());
-                server = listen(port, &token, &media, &inbox);
+                server = listen(port, &token, &media, &sessions, &inbox);
+            }
+            Cmd::Record if desktop.is_none() => match desktop::start(&media, &sessions, &inbox) {
+                Ok(session) => {
+                    inbox.push(Msg::Desktop(Desktop::Recording { guide: session.guide.clone(), paused: false }));
+                    desktop = Some(session);
+                }
+                Err(e) => {
+                    inbox.push(Msg::Desktop(Desktop::Idle));
+                    inbox.push(Msg::Error(e));
+                }
+            },
+            Cmd::Record => {}
+            Cmd::Pause(paused) => {
+                if let Some(session) = &desktop {
+                    session.set_paused(paused);
+                    inbox.push(Msg::Desktop(Desktop::Recording { guide: session.guide.clone(), paused }));
+                }
+            }
+            Cmd::StopRecording => {
+                if let Some(session) = desktop.take() {
+                    desktop::stop(session, &sessions, &inbox);
+                }
+                inbox.push(Msg::Desktop(Desktop::Idle));
             }
         }
+    }
+    if let Some(session) = desktop.take() {
+        desktop::stop(session, &sessions, &inbox);
     }
 }
 

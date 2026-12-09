@@ -1,11 +1,11 @@
 use openscribe_core::model::FeedbackKind;
-use rune::{El, col, row, text};
+use rune::{El, Tx, col, row, text};
 use rune_kit::shell::{Sidebar, SidebarRow};
 use rune_kit::{Button, ButtonVariant, ControlSize};
 
 use super::Ui;
 use crate::state::{App, Screen, Server};
-use crate::theme;
+use crate::{desktop, theme};
 
 fn nav(ui: &Ui, label: &str, i: &'static rune::Icon, target: Screen, count: Option<usize>) -> El {
     let selected = match (&ui.s.screen, &target) {
@@ -22,6 +22,56 @@ fn nav(ui: &Ui, label: &str, i: &'static rune::Icon, target: Screen, count: Opti
 fn brand(ui: &Ui) -> El {
     let mark = row().size(26.0, 26.0).radius(8.0).center().fill(ui.accent()).child(text("O").font(ui.k.ty.ui_medium).color(rune::Color::WHITE));
     row().gap(10.0).center_y().px(6.0).py(4.0).child(mark).child(text("OpenScribe").font(ui.h2()).color(ui.k.c.text_strong))
+}
+
+fn recorder(ui: &Ui) -> El {
+    let Some((guide, paused)) = ui.s.recording() else {
+        return Button::new("Record a workflow")
+            .variant(ButtonVariant::Outline)
+            .icon(&theme::RECORD)
+            .help(format!("Record clicks in any app ({})", desktop::shortcut("R")))
+            .on_press(|s: &mut App, tx: &mut Tx| s.start_recording(tx))
+            .build(ui.k)
+            .key("sidebar-record")
+            .w_full();
+    };
+    let steps = ui.s.lib.guide(guide).map_or(0, |g| g.action_count());
+    let (dot, title) = if paused { (ui.k.c.warning.icon, "Paused") } else { (theme::recording(), "Recording") };
+    let toggle = Button::new(if paused { "Resume" } else { "Pause" })
+        .variant(ButtonVariant::Outline)
+        .control_size(ControlSize::Small)
+        .icon(if paused { &theme::PLAY } else { &theme::PAUSE })
+        .help(format!("Pause or resume ({})", desktop::shortcut("P")))
+        .on_press(|s: &mut App| s.toggle_pause())
+        .build(ui.k)
+        .key("record-pause")
+        .grow(1.0);
+    let stop = Button::new("Stop")
+        .variant(ButtonVariant::Danger)
+        .control_size(ControlSize::Small)
+        .icon(&theme::STOP)
+        .help(format!("Stop and open the guide ({})", desktop::shortcut("R")))
+        .on_press(|s: &mut App, tx: &mut Tx| s.stop_recording(tx))
+        .build(ui.k)
+        .key("record-stop")
+        .grow(1.0);
+    col()
+        .key("recording")
+        .w_full()
+        .gap(10.0)
+        .padding(12.0)
+        .radius(ui.k.radius.md)
+        .fill(ui.k.c.layer_01)
+        .border(1.0, ui.line())
+        .child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(rune::el().size(8.0, 8.0).radius(4.0).fill(dot))
+                .child(text(title).font(ui.k.ty.ui_medium).color(ui.k.c.text_strong).grow(1.0))
+                .child(text(format!("{steps} step{}", if steps == 1 { "" } else { "s" })).font(ui.k.ty.small).color(ui.k.c.text_muted)),
+        )
+        .child(row().w_full().gap(8.0).child(toggle).child(stop))
 }
 
 fn capture_status(ui: &Ui) -> El {
@@ -58,7 +108,7 @@ pub fn view(ui: &Ui) -> El {
         .build(ui.k)
         .key("sidebar-new")
         .w_full();
-    let header = col().gap(14.0).pb(8.0).child(brand(ui)).child(new);
+    let header = col().gap(14.0).pb(8.0).child(brand(ui)).child(col().w_full().gap(8.0).child(new).child(recorder(ui)));
     Sidebar::new()
         .label("Navigation")
         .inset(0.0)

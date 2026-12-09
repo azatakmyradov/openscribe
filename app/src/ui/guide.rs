@@ -186,10 +186,9 @@ fn shot(ui: &Ui, guide: &str, step: &Step) -> Option<El> {
             el().key(format!("redaction-{i}"))
                 .absolute(x, y)
                 .size(bw.max(1.0), bh.max(1.0))
-                .radius(4.0)
-                .backdrop_blur(14.0)
-                .fill(rune::oklch(0.55, 0.01, 270.0).alpha(0.55))
-                .border(1.0, Color::WHITE.alpha(0.35))
+                .radius(3.0)
+                .fill(rune::oklch(0.44, 0.012, 286.0))
+                .border(1.0, Color::WHITE.alpha(0.25))
                 .a11y_hidden(),
         );
     }

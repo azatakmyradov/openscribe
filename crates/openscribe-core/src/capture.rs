@@ -1,9 +1,9 @@
-//! Every call but `GET /v1/health` needs the pairing token in `X-OpenScribe-Token`. The server
-//! sends no CORS headers, so a web page can neither read its answers nor send that header.
+//! Every call needs the pairing token in `X-OpenScribe-Token`. The server sends no CORS
+//! headers, so a web page can neither read its answers nor send that header.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
@@ -13,7 +13,7 @@ use serde_json::json;
 use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::describe::{self, Event, EventKind};
-use crate::model::{Guide, Id, MediaName, Rect, Step, StepKind, new_id};
+use crate::model::{Guide, Id, Rect, Step, StepKind, new_id};
 use crate::store::put_media;
 
 pub const DEFAULT_PORT: u16 = 7457;
@@ -51,6 +51,8 @@ struct StepIn {
     /// The element's box, in CSS pixels of the viewport.
     rect: Option<Box2>,
     viewport: Option<Box2>,
+    #[serde(default)]
+    masks: Vec<Box2>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -86,18 +88,58 @@ impl Drop for CaptureServer {
     }
 }
 
+#[derive(Default)]
+struct Open {
+    attach: Option<Id>,
+    sessions: HashMap<Id, Option<Id>>,
+}
+
+/// The browser sessions the server has open. While `attach_to` names a guide, new sessions add
+/// their steps to it instead of starting a guide of their own.
+#[derive(Default)]
+pub struct Sessions(Mutex<Open>);
+
+impl Sessions {
+    pub fn attach_to(&self, guide: Option<Id>) {
+        if let Ok(mut o) = self.0.lock() {
+            o.attach = guide;
+        }
+    }
+
+    pub fn any_open(&self) -> bool {
+        self.0.lock().is_ok_and(|o| !o.sessions.is_empty())
+    }
+
+    fn open(&self) -> (Id, Option<Id>) {
+        let mut o = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let session = new_id();
+        let attached = o.attach.clone();
+        o.sessions.insert(session.clone(), attached.clone());
+        (session, attached)
+    }
+
+    fn guide(&self, session: &str) -> Option<Id> {
+        let o = self.0.lock().ok()?;
+        o.sessions.get(session).map(|a| a.clone().unwrap_or_else(|| session.to_string()))
+    }
+
+    fn close(&self, session: &str) -> Option<Option<Id>> {
+        self.0.lock().ok()?.sessions.remove(session)
+    }
+}
+
 struct Ctx {
     token: String,
     media: PathBuf,
-    sessions: Mutex<HashSet<Id>>,
+    sessions: Arc<Sessions>,
     emit: Box<dyn Fn(Capture) + Send + Sync>,
 }
 
 /// Starts serving on `127.0.0.1:port` (0 picks a free port).
-pub fn serve(port: u16, token: String, media: PathBuf, emit: impl Fn(Capture) + Send + Sync + 'static) -> Result<CaptureServer, String> {
+pub fn serve(port: u16, token: String, media: PathBuf, sessions: Arc<Sessions>, emit: impl Fn(Capture) + Send + Sync + 'static) -> Result<CaptureServer, String> {
     let server = Arc::new(Server::http(("127.0.0.1", port)).map_err(|e| format!("can't listen on port {port}: {e}"))?);
     let port = server.server_addr().to_ip().map_or(port, |a| a.port());
-    let ctx = Ctx { token, media, sessions: Mutex::new(HashSet::new()), emit: Box::new(emit) };
+    let ctx = Ctx { token, media, sessions, emit: Box::new(emit) };
     let srv = server.clone();
     let thread = std::thread::Builder::new()
         .name("openscribe-capture".into())
@@ -143,9 +185,6 @@ fn handle(ctx: &Ctx, mut req: Request) {
     let url = req.url().split('?').next().unwrap_or("").to_string();
     let parts: Vec<&str> = url.trim_matches('/').split('/').collect();
     let method = req.method().clone();
-    if method == Method::Get && parts == ["v1", "health"] {
-        return reply(req, 200, json!({ "app": "openscribe", "version": env!("CARGO_PKG_VERSION") }));
-    }
     if !authorised(ctx, &req) {
         return reply(req, 401, json!({ "error": "pair the extension with the token from OpenScribe's settings" }));
     }
@@ -157,18 +196,20 @@ fn handle(ctx: &Ctx, mut req: Request) {
         (Method::Get, ["v1", "ping"]) => reply(req, 200, json!({ "ok": true })),
         (Method::Post, ["v1", "sessions"]) => {
             let start: StartIn = serde_json::from_slice(&bytes).unwrap_or_default();
-            let title = if start.title.trim().is_empty() { describe::guide_title(&start.page_title, &start.url) } else { start.title.trim().to_string() };
-            let mut guide = Guide::new(title);
-            guide.recording = true;
-            let id = guide.id.clone();
-            ctx.sessions.lock().map(|mut s| s.insert(id.clone())).ok();
-            (ctx.emit)(Capture::Started(guide));
-            reply(req, 201, json!({ "guide_id": id }))
+            let (session, attached) = ctx.sessions.open();
+            if attached.is_none() {
+                let title = if start.title.trim().is_empty() { describe::guide_title(&start.page_title, &start.url) } else { start.title.trim().to_string() };
+                let mut guide = Guide::new(title);
+                guide.id = session.clone();
+                guide.recording = true;
+                (ctx.emit)(Capture::Started(guide));
+            }
+            reply(req, 201, json!({ "guide_id": session }))
         }
         (Method::Post, ["v1", "sessions", id, "steps"]) => {
-            if !ctx.sessions.lock().is_ok_and(|s| s.contains(*id)) {
+            let Some(guide) = ctx.sessions.guide(id) else {
                 return reply(req, 404, json!({ "error": "no such recording" }));
-            }
+            };
             let input: StepIn = match serde_json::from_slice(&bytes) {
                 Ok(v) => v,
                 Err(e) => return reply(req, 400, json!({ "error": e.to_string() })),
@@ -176,57 +217,72 @@ fn handle(ctx: &Ctx, mut req: Request) {
             match build_step(ctx, input) {
                 Ok(step) => {
                     let step_id = step.id.clone();
-                    (ctx.emit)(Capture::Step { guide: id.to_string(), step });
+                    (ctx.emit)(Capture::Step { guide, step });
                     reply(req, 201, json!({ "step_id": step_id }))
                 }
                 Err(e) => reply(req, 400, json!({ "error": e })),
             }
         }
         (Method::Post, ["v1", "sessions", id, "finish"]) => {
-            if !ctx.sessions.lock().is_ok_and(|mut s| s.remove(*id)) {
-                return reply(req, 404, json!({ "error": "no such recording" }));
+            match ctx.sessions.close(id) {
+                None => return reply(req, 404, json!({ "error": "no such recording" })),
+                Some(None) => (ctx.emit)(Capture::Finished { guide: id.to_string() }),
+                Some(Some(_)) => {}
             }
-            (ctx.emit)(Capture::Finished { guide: id.to_string() });
             reply(req, 200, json!({ "ok": true }))
         }
         _ => reply(req, 404, json!({ "error": "not found" })),
     }
 }
 
-fn decode_screenshot(ctx: &Ctx, data_url: &str) -> Result<MediaName, String> {
-    let (ext, b64) = if let Some(b) = data_url.strip_prefix("data:image/png;base64,") {
-        ("png", b)
-    } else if let Some(b) = data_url.strip_prefix("data:image/jpeg;base64,") {
-        ("jpg", b)
-    } else {
-        return Err("screenshot must be a PNG or JPEG data URL".into());
-    };
-    let bytes = base64::engine::general_purpose::STANDARD.decode(b64.trim()).map_err(|e| format!("screenshot: {e}"))?;
-    let format = image::guess_format(&bytes).map_err(|e| format!("screenshot: {e}"))?;
-    if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg) {
-        return Err("screenshot is not a PNG or JPEG".into());
+fn decode_screenshot(data_url: &str) -> Result<Vec<u8>, String> {
+    let b64 = data_url
+        .strip_prefix("data:image/png;base64,")
+        .or_else(|| data_url.strip_prefix("data:image/jpeg;base64,"))
+        .ok_or("screenshot must be a PNG or JPEG data URL")?;
+    base64::engine::general_purpose::STANDARD.decode(b64.trim()).map_err(|e| format!("screenshot: {e}"))
+}
+
+pub struct StepParts<'a> {
+    pub event: &'a Event,
+    pub image: Option<&'a [u8]>,
+    pub click: Option<(f32, f32)>,
+    pub target: Option<Rect>,
+    pub redactions: Vec<Rect>,
+}
+
+pub fn make_step(media: &Path, parts: StepParts) -> Result<Step, String> {
+    let mut step = Step::new(StepKind::Action, describe::describe(parts.event));
+    if !parts.event.url.is_empty() {
+        step.url = Some(parts.event.url.clone());
     }
-    put_media(&ctx.media, &bytes, ext)
+    let Some(bytes) = parts.image else { return Ok(step) };
+    let ext = match image::guess_format(bytes) {
+        Ok(image::ImageFormat::Png) => "png",
+        Ok(image::ImageFormat::Jpeg) => "jpg",
+        _ => return Err("screenshot is not a PNG or JPEG".into()),
+    };
+    step.image = Some(put_media(media, bytes, ext)?);
+    step.click = parts.click.filter(|_| parts.event.kind == EventKind::Click).map(|(x, y)| (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)));
+    step.target = parts.target.map(Rect::clamped).filter(|r| !r.is_empty());
+    step.redactions = parts.redactions.into_iter().map(Rect::clamped).filter(|r| !r.is_empty()).collect();
+    Ok(step)
 }
 
 fn build_step(ctx: &Ctx, input: StepIn) -> Result<Step, String> {
-    let mut step = Step::new(StepKind::Action, describe::describe(&input.event));
-    if !input.event.url.is_empty() {
-        step.url = Some(input.event.url.clone());
-    }
-    if let Some(shot) = &input.screenshot {
-        step.image = Some(decode_screenshot(ctx, shot)?);
-    }
-    if let Some(vp) = input.viewport.filter(|v| v.w > 0.0 && v.h > 0.0) {
-        if let Some(p) = input.point.filter(|_| input.event.kind == EventKind::Click) {
-            step.click = Some(((p.x / vp.w).clamp(0.0, 1.0), (p.y / vp.h).clamp(0.0, 1.0)));
-        }
-        if let Some(r) = input.rect {
-            let rect = Rect { x: r.x / vp.w, y: r.y / vp.h, w: r.w / vp.w, h: r.h / vp.h }.clamped();
-            step.target = (!rect.is_empty()).then_some(rect);
-        }
-    }
-    Ok(step)
+    let image = input.screenshot.as_deref().map(decode_screenshot).transpose()?;
+    let vp = input.viewport.filter(|v| v.w > 0.0 && v.h > 0.0);
+    let frac = |r: Box2| vp.map(|v| Rect { x: r.x / v.w, y: r.y / v.h, w: r.w / v.w, h: r.h / v.h });
+    make_step(
+        &ctx.media,
+        StepParts {
+            event: &input.event,
+            image: image.as_deref(),
+            click: vp.zip(input.point).map(|(v, p)| (p.x / v.w, p.y / v.h)),
+            target: input.rect.and_then(frac),
+            redactions: input.masks.into_iter().filter_map(frac).collect(),
+        },
+    )
 }
 
 #[cfg(test)]
@@ -260,10 +316,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);
-        let server = serve(0, "secret".into(), dir.path().to_path_buf(), move |c| tx.lock().unwrap().send(c).unwrap()).unwrap();
+        let sessions = Arc::new(Sessions::default());
+        let server = serve(0, "secret".into(), dir.path().to_path_buf(), sessions.clone(), move |c| tx.lock().unwrap().send(c).unwrap()).unwrap();
         let port = server.port();
 
-        assert_eq!(http(port, "GET", "/v1/health", None, "").0, 200);
+        assert_eq!(http(port, "GET", "/v1/health", None, "").0, 401);
         assert_eq!(http(port, "POST", "/v1/sessions", None, "{}").0, 401);
         assert_eq!(http(port, "POST", "/v1/sessions", Some("wrong!"), "{}").0, 401);
         assert_eq!(http(port, "GET", "/v1/ping", Some("secret"), "").0, 200);
@@ -280,7 +337,8 @@ mod tests {
             "screenshot": png_data_url(),
             "point": { "x": 50, "y": 25 },
             "rect": { "x": 40, "y": 20, "w": 20, "h": 10 },
-            "viewport": { "x": 0, "y": 0, "w": 100, "h": 50 }
+            "viewport": { "x": 0, "y": 0, "w": 100, "h": 50 },
+            "masks": [{ "x": 0, "y": 0, "w": 50, "h": 10 }]
         });
         let (status, _) = http(port, "POST", &format!("/v1/sessions/{id}/steps"), Some("secret"), &step.to_string());
         assert_eq!(status, 201);
@@ -289,6 +347,8 @@ mod tests {
         assert_eq!(step.text, "Click **Pay now**");
         assert_eq!(step.click, Some((0.5, 0.5)));
         assert_eq!(step.target, Some(Rect { x: 0.4, y: 0.4, w: 0.2, h: 0.2 }));
+        assert_eq!(step.redactions, vec![Rect { x: 0.0, y: 0.0, w: 0.5, h: 0.2 }]);
+        assert!(sessions.any_open());
         assert!(dir.path().join(step.image.unwrap()).exists());
 
         let bad = json!({ "kind": "click", "screenshot": "data:text/html;base64,PGI+" });
@@ -300,6 +360,15 @@ mod tests {
         assert_eq!(http(port, "POST", &format!("/v1/sessions/{id}/finish"), Some("secret"), "").0, 200);
         assert_eq!(rx.recv().unwrap(), Capture::Finished { guide: id.clone() });
         assert_eq!(http(port, "POST", &format!("/v1/sessions/{id}/finish"), Some("secret"), "").0, 404);
+        assert!(!sessions.any_open());
+
+        sessions.attach_to(Some("desktop".into()));
+        let (_, res) = http(port, "POST", "/v1/sessions", Some("secret"), "{}");
+        let joined = res["guide_id"].as_str().unwrap().to_string();
+        assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &step_json()).0, 201);
+        assert!(matches!(rx.recv().unwrap(), Capture::Step { guide, .. } if guide == "desktop"));
+        assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/finish"), Some("secret"), "").0, 200);
+        assert!(rx.try_recv().is_err());
         drop(server);
         assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
     }

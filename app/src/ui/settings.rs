@@ -98,6 +98,28 @@ pub fn view(ui: &Ui, _layer: &mut Vec<El>) -> El {
         )
         .child(row().child(common::ghost(ui, "How to install the extension", Some(&theme::PLUG), |s: &mut App| s.modal = Some(Modal::Connect))));
 
+    let shortcuts = format!("{} starts and stops recording, {} pauses it. They work from any app.", crate::desktop::shortcut("R"), crate::desktop::shortcut("P"));
+    let mut desktop = col().w_full().gap(14.0);
+    if !s.desktop_supported {
+        desktop = desktop.child(text("Desktop capture works on macOS and Windows.").font(ui.k.ty.body).color(ui.k.c.text_muted).wrap());
+    } else {
+        if s.permissions_needed {
+            desktop = desktop
+                .child(super::modals::permission_row(ui, openscribe_native::Permission::Accessibility, s.permissions.accessibility))
+                .child(super::modals::permission_row(ui, openscribe_native::Permission::ScreenRecording, s.permissions.screen_recording));
+        }
+        desktop = desktop.child(text(shortcuts).font(ui.k.ty.small).color(ui.k.c.text_muted).wrap()).child(
+            row().child(
+                Button::new("Record a workflow")
+                    .variant(ButtonVariant::Outline)
+                    .icon(&theme::RECORD)
+                    .on_press(|s: &mut App, tx: &mut Tx| s.start_recording(tx))
+                    .build(ui.k)
+                    .key("settings-record"),
+            ),
+        );
+    }
+
     let picked = match s.theme {
         ThemePref::System => 0,
         ThemePref::Light => 1,
@@ -134,7 +156,8 @@ pub fn view(ui: &Ui, _layer: &mut Vec<El>) -> El {
     let body = col()
         .w_full()
         .gap(16.0)
-        .child(group(ui, "capture", "Browser capture", "The extension sends each click and screenshot to OpenScribe on this computer. Nothing leaves your machine.", capture))
+        .child(group(ui, "desktop", "Desktop capture", "Record clicks, typing and screenshots in any app on this computer. Clicks in OpenScribe itself are never recorded.", desktop))
+        .child(group(ui, "capture", "Browser extension", "Optional. In Chrome, Edge or Brave the extension adds page text, links and exact outlines. While it records, OpenScribe leaves browser clicks to it. Nothing leaves your machine.", capture))
         .child(group(ui, "appearance", "Appearance", "Follow your system, or pick one.", appearance))
         .child(group(ui, "feedback", "Feedback", "Reports you file in the app open as issues in this repository when you send them.", repo))
         .child(group(ui, "files", "Files", "Your guides, SOPs and screenshots live in the library folder; exports are written next to your documents.", files));

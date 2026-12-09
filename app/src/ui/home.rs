@@ -3,10 +3,10 @@ use rune::{El, col, row, text};
 
 use super::Ui;
 use super::common::{self, eyebrow, ico, icon_tile, page, plural, section_head};
-use crate::state::{App, Modal, Screen};
+use crate::state::{App, Screen};
 use crate::theme;
 
-fn action(ui: &Ui, key: &str, i: &'static rune::Icon, tint: rune::Color, title: &str, body: &str, f: impl Fn(&mut App) + 'static) -> El {
+fn action(ui: &Ui, key: &str, i: &'static rune::Icon, tint: rune::Color, title: &str, body: &str, f: impl Fn(&mut App, &mut rune::Tx) + 'static) -> El {
     col()
         .key(format!("quick-{key}"))
         .grow(1.0)
@@ -31,13 +31,13 @@ pub fn view(ui: &Ui, _layer: &mut Vec<El>) -> El {
     let actions = row()
         .w_full()
         .gap(12.0)
-        .child(action(ui, "record", &theme::RECORD, theme::recording(), "Capture a workflow", "Record clicks in your browser and get a step-by-step guide.", |s: &mut App| {
-            s.modal = Some(Modal::Connect)
+        .child(action(ui, "record", &theme::RECORD, theme::recording(), "Record a workflow", "Do the task once in any app. Every click becomes a step with a screenshot.", |s: &mut App, tx: &mut rune::Tx| {
+            s.start_recording(tx)
         }))
-        .child(action(ui, "sop", &theme::SOP, ui.accent(), "Build an SOP", "Turn guides into a standard operating procedure with approvals.", |s: &mut App| {
+        .child(action(ui, "sop", &theme::SOP, ui.accent(), "Build an SOP", "Turn guides into a standard operating procedure with approvals.", |s: &mut App, _: &mut rune::Tx| {
             s.open_new_sop(Vec::new())
         }))
-        .child(action(ui, "write", &theme::PEN, ui.k.c.success.icon, "Write a guide", "Start from a blank guide and add screenshots by dragging them in.", |s: &mut App| s.new_guide()));
+        .child(action(ui, "write", &theme::PEN, ui.k.c.success.icon, "Write a guide", "Start from a blank guide and add screenshots by dragging them in.", |s: &mut App, _: &mut rune::Tx| s.new_guide()));
 
     let mut body = col().w_full().gap(32.0).child(actions);
 
@@ -47,8 +47,8 @@ pub fn view(ui: &Ui, _layer: &mut Vec<El>) -> El {
             ui,
             &theme::RECORD,
             "Your first guide is one recording away",
-            "Install the OpenScribe extension, press record, and do the task once. Every click becomes a step with a screenshot.",
-            Some(common::primary(ui, "Connect your browser", Some(&theme::PLUG), |s: &mut App| s.modal = Some(Modal::Connect))),
+            "Press record and do the task once, in any app. Every click becomes a step with a screenshot.",
+            Some(rune_kit::Button::new("Record a workflow").variant(rune_kit::ButtonVariant::Submit).icon(&theme::RECORD).on_press(|s: &mut App, tx: &mut rune::Tx| s.start_recording(tx)).build(ui.k).key("empty-record")),
         )
     } else {
         let grid = recent.iter().fold(row().w_full().flex_wrap().gap(16.0), |r, g| r.child(super::guides::card(ui, g)));

@@ -54,6 +54,7 @@ $('stop').onclick = async () => {
   const r = await send({ type: 'stop' });
   if (r.error) return error(r.error);
   await refresh();
+  if (r.rec?.failed) error(`${r.rec.failed} step${r.rec.failed === 1 ? '' : 's'} couldn’t be sent to OpenScribe, so the guide is missing them.`);
 };
 
 refresh();

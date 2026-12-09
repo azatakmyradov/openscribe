@@ -1,7 +1,8 @@
 use openscribe_core::model::FeedbackKind;
 use openscribe_core::sop::Template;
-use rune::{El, col, row, text};
-use rune_kit::{Button, ButtonVariant, Checkbox, Dialog, Field as FormField, SegmentedControl, TextArea, TextInput};
+use openscribe_native::Permission;
+use rune::{El, Tx, col, row, text};
+use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Checkbox, Dialog, Field as FormField, SegmentedControl, TextArea, TextInput};
 
 use super::Ui;
 use super::common::{self, ico};
@@ -269,6 +270,56 @@ fn connect(ui: &Ui, layer: &mut Vec<El>) {
     Dialog::new("connect", "Capture from your browser").description("Every click becomes a step with a screenshot. Typing into password fields is never recorded.").width(520.0).fit().body_padded(true).open(true).on_close(close).child(body).footer(row().w_full().padding(16.0).justify_end().child(done)).build(ui.k, layer);
 }
 
+pub fn permission_row(ui: &Ui, p: Permission, granted: bool) -> El {
+    let (title, why) = match p {
+        Permission::Accessibility => ("Accessibility", "Lets OpenScribe notice your clicks and read the name of what you clicked, so steps say “Click Save”."),
+        Permission::ScreenRecording => ("Screen Recording", "Lets OpenScribe take a screenshot for each step. macOS may ask you to reopen OpenScribe afterwards."),
+    };
+    let status: El = if granted {
+        Badge::new("Allowed").variant(BadgeVariant::Success).build(ui.k)
+    } else {
+        Button::new("Allow…")
+            .variant(ButtonVariant::Outline)
+            .control_size(rune_kit::ControlSize::Small)
+            .on_press(move |s: &mut App| s.allow(p))
+            .build(ui.k)
+            .key(format!("allow-{p:?}"))
+    };
+    row()
+        .w_full()
+        .gap(12.0)
+        .center_y()
+        .child(common::icon_tile(ui, &theme::SHIELD, if granted { ui.k.c.success.icon } else { ui.k.c.warning.icon }, 36.0))
+        .child(col().grow(1.0).shrink().gap(3.0).child(text(title).font(ui.k.ty.ui_medium).color(ui.k.c.text_strong)).child(text(why).font(ui.k.ty.small).color(ui.k.c.text_muted).wrap()))
+        .child(status)
+}
+
+fn permissions(ui: &Ui, layer: &mut Vec<El>) {
+    let p = ui.s.permissions;
+    let body = col()
+        .w_full()
+        .gap(16.0)
+        .child(permission_row(ui, Permission::Accessibility, p.accessibility))
+        .child(permission_row(ui, Permission::ScreenRecording, p.screen_recording));
+    let start = Button::new("Start recording")
+        .variant(ButtonVariant::Submit)
+        .icon(&theme::RECORD)
+        .disabled(!p.all())
+        .on_press(|s: &mut App, tx: &mut Tx| s.start_recording(tx))
+        .build(ui.k)
+        .key("permissions-start");
+    Dialog::new("permissions", "Allow OpenScribe to record")
+        .description("macOS asks once. OpenScribe only watches while you're recording and never reads what you type into password fields.")
+        .width(520.0)
+        .fit()
+        .body_padded(true)
+        .open(true)
+        .on_close(close)
+        .child(body)
+        .footer(footer(ui, start))
+        .build(ui.k, layer);
+}
+
 pub fn view(ui: &Ui, layer: &mut Vec<El>) {
     match &ui.s.modal {
         None => {}
@@ -277,5 +328,6 @@ pub fn view(ui: &Ui, layer: &mut Vec<El>) {
         Some(Modal::AddGuides { sop, section, picked }) => add_guides(ui, sop, section, picked, layer),
         Some(Modal::Confirm(c)) => confirm(ui, c, layer),
         Some(Modal::Connect) => connect(ui, layer),
+        Some(Modal::Permissions) => permissions(ui, layer),
     }
 }

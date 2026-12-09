@@ -2,7 +2,8 @@ use openscribe_core::feedback;
 use openscribe_core::model::{FeedbackKind, Guide, Library, SopStatus, Step, StepKind, now};
 use openscribe_core::sop::{Template, from_template, set_status};
 
-use crate::state::{App, Modal, Screen, Server};
+use crate::state::{App, Modal, Permissions, Screen, Server};
+use crate::worker::Desktop;
 
 pub fn demo() -> Library {
     let t = now();
@@ -47,6 +48,12 @@ fn load(s: &mut App) {
         s.token = "3f9a0c1d2b7e4a5f8c6d9e0a1b2c3d4e".into();
     }
     s.server = Server::Listening(7457);
+    s.desktop_supported = true;
+}
+
+fn mac_permissions(s: &mut App) {
+    s.permissions_needed = true;
+    s.permissions = Permissions { accessibility: true, screen_recording: false };
 }
 
 fn first_guide(s: &App) -> Screen {
@@ -103,7 +110,20 @@ pub static SCENES: &[Scene] = &[
     }),
     ("settings", |s| {
         load(s);
+        mac_permissions(s);
         s.screen = Screen::Settings;
+    }),
+    ("recording", |s| {
+        load(s);
+        s.screen = first_guide(s);
+        if let Screen::Guide(id) = &s.screen {
+            s.desktop = Desktop::Recording { guide: id.clone(), paused: false };
+        }
+    }),
+    ("permissions", |s| {
+        load(s);
+        mac_permissions(s);
+        s.modal = Some(Modal::Permissions);
     }),
     ("empty", |s| {
         s.loaded = true;

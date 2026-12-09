@@ -1,0 +1,366 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread::JoinHandle;
+
+#[cfg(target_os = "macos")]
+#[path = "macos.rs"]
+mod platform;
+#[cfg(any(windows, target_os = "macos"))]
+mod shot;
+#[cfg(not(any(windows, target_os = "macos")))]
+#[path = "unsupported.rs"]
+mod platform;
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod platform;
+
+pub const SUPPORTED: bool = cfg!(any(windows, target_os = "macos"));
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Role {
+    #[default]
+    Other,
+    Button,
+    Link,
+    CheckBox,
+    Radio,
+    Tab,
+    MenuItem,
+    ListItem,
+    ComboBox,
+    TextField,
+    TextArea,
+}
+
+impl Role {
+    pub fn is_text(self) -> bool {
+        matches!(self, Role::TextField | Role::TextArea)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Bounds {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Element {
+    pub role: Role,
+    pub name: String,
+    pub value: Option<String>,
+    pub sensitive: bool,
+    pub checked: Option<bool>,
+    pub bounds: Option<Bounds>,
+    pub pid: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Key {
+    Enter,
+    Tab,
+    Combo(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Raw {
+    Down { x: f64, y: f64 },
+    Key(Key),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Shot {
+    pub jpeg: Vec<u8>,
+    pub click: Option<(f32, f32)>,
+    pub target: Option<[f32; 4]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Click,
+    Input,
+    Key,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Action {
+    pub kind: Kind,
+    pub element: Element,
+    pub key: Option<String>,
+    pub app: String,
+    pub shot: Option<Shot>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Permission {
+    Accessibility,
+    ScreenRecording,
+}
+
+pub fn granted(p: Permission) -> bool {
+    platform::granted(p)
+}
+
+pub fn request(p: Permission) {
+    platform::request(p);
+}
+
+pub fn open_settings(p: Permission) {
+    platform::open_settings(p);
+}
+
+pub fn is_browser(app: &str) -> bool {
+    let app = app.to_ascii_lowercase();
+    ["chrome", "chromium", "msedge", "microsoft edge", "brave", "vivaldi", "opera", "arc"].iter().any(|b| app.contains(b))
+}
+
+pub(crate) trait Backend {
+    type Handle;
+    fn element_at(&self, x: f64, y: f64) -> Option<(Element, Self::Handle)>;
+    fn focused(&self) -> Option<(Element, Self::Handle)>;
+    fn read(&self, handle: &Self::Handle) -> Option<Element>;
+    fn app_name(&self, pid: u32) -> String;
+    fn capture(&self, x: f64, y: f64, target: Option<Bounds>) -> Option<Shot>;
+}
+
+pub type Skip = Box<dyn Fn(u32, &str) -> bool + Send>;
+
+pub struct Recorder {
+    paused: Arc<AtomicBool>,
+    hook: Option<platform::Hook>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Recorder {
+    pub fn start(skip: Skip, sink: impl Fn(Action) + Send + 'static) -> Result<Recorder, String> {
+        let (tx, rx) = mpsc::channel();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let paused = Arc::new(AtomicBool::new(false));
+        let worker_paused = paused.clone();
+        let worker = std::thread::Builder::new()
+            .name("openscribe-native".into())
+            .spawn(move || match platform::Backend::new() {
+                Ok(backend) => {
+                    let _ = ready_tx.send(Ok(()));
+                    Pipeline::new(&backend, skip, sink).run(rx, &worker_paused);
+                }
+                Err(e) => {
+                    let _ = ready_tx.send(Err(e));
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        if let Err(e) = ready_rx.recv().unwrap_or_else(|_| Err("desktop capture stopped while starting".into())) {
+            let _ = worker.join();
+            return Err(e);
+        }
+        let hook = match platform::Hook::start(tx) {
+            Ok(h) => h,
+            Err(e) => {
+                let _ = worker.join();
+                return Err(e);
+            }
+        };
+        Ok(Recorder { paused, hook: Some(hook), worker: Some(worker) })
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::SeqCst);
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        self.hook = None;
+        if let Some(w) = self.worker.take() {
+            let _ = w.join();
+        }
+    }
+}
+
+struct Pipeline<'a, B: Backend, F: Fn(Action)> {
+    backend: &'a B,
+    skip: Skip,
+    sink: F,
+    own: u32,
+    names: HashMap<u32, String>,
+    editing: Option<(Element, B::Handle)>,
+}
+
+impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
+    fn new(backend: &'a B, skip: Skip, sink: F) -> Self {
+        Pipeline { backend, skip, sink, own: std::process::id(), names: HashMap::new(), editing: None }
+    }
+
+    fn run(mut self, rx: mpsc::Receiver<Raw>, paused: &AtomicBool) {
+        for raw in rx {
+            if paused.load(Ordering::SeqCst) {
+                self.editing = None;
+                continue;
+            }
+            self.handle(raw);
+        }
+        self.flush(false);
+    }
+
+    fn app(&mut self, pid: u32) -> String {
+        let backend = self.backend;
+        self.names.entry(pid).or_insert_with(|| backend.app_name(pid)).clone()
+    }
+
+    fn allowed(&mut self, pid: u32) -> Option<String> {
+        if pid == self.own {
+            return None;
+        }
+        let app = self.app(pid);
+        (!(self.skip)(pid, &app)).then_some(app)
+    }
+
+    fn handle(&mut self, raw: Raw) {
+        match raw {
+            Raw::Down { x, y } => {
+                self.flush(false);
+                let Some((element, handle)) = self.backend.element_at(x, y) else { return };
+                let Some(app) = self.allowed(element.pid) else { return };
+                if element.role.is_text() {
+                    self.editing = Some((element, handle));
+                    return;
+                }
+                let shot = self.backend.capture(x, y, element.bounds);
+                (self.sink)(Action { kind: Kind::Click, element, key: None, app, shot });
+            }
+            Raw::Key(Key::Tab) => {
+                self.flush(false);
+                self.editing = self.backend.focused().filter(|(e, _)| e.role.is_text() && e.pid != self.own);
+            }
+            Raw::Key(Key::Enter) => {
+                let single_line = self.editing.as_ref().is_some_and(|(e, _)| e.role == Role::TextField);
+                let field = self.flush(true);
+                if let (true, Some(element)) = (single_line, field)
+                    && let Some(app) = self.allowed(element.pid)
+                {
+                    let shot = self.shot_of(&element);
+                    (self.sink)(Action { kind: Kind::Key, element, key: Some("Enter".into()), app, shot });
+                }
+            }
+            Raw::Key(Key::Combo(combo)) => {
+                self.flush(true);
+                let Some((element, _)) = self.backend.focused() else { return };
+                let Some(app) = self.allowed(element.pid) else { return };
+                let shot = self.shot_of(&element);
+                (self.sink)(Action { kind: Kind::Key, element, key: Some(combo), app, shot });
+            }
+        }
+    }
+
+    fn shot_of(&self, element: &Element) -> Option<Shot> {
+        let b = element.bounds?;
+        self.backend.capture(b.x + b.w / 2.0, b.y + b.h / 2.0, Some(b)).map(|s| Shot { click: None, ..s })
+    }
+
+    fn flush(&mut self, keep: bool) -> Option<Element> {
+        let (before, handle) = self.editing.take()?;
+        let now = self.backend.read(&handle)?;
+        let typed = now.value.as_deref().is_some_and(|v| !v.trim().is_empty()) && now.value != before.value;
+        if typed && let Some(app) = self.allowed(now.pid) {
+            let shot = self.shot_of(&now);
+            let mut element = now.clone();
+            if element.sensitive {
+                element.value = None;
+            }
+            (self.sink)(Action { kind: Kind::Input, element, key: None, app, shot });
+        }
+        if keep {
+            self.editing = Some((now.clone(), handle));
+        }
+        Some(now)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Fake {
+        at: Vec<Element>,
+        field: RefCell<Element>,
+    }
+
+    impl Backend for Fake {
+        type Handle = ();
+        fn element_at(&self, x: f64, _: f64) -> Option<(Element, ())> {
+            let e = self.at.get(x as usize)?.clone();
+            Some(if e.role.is_text() { (self.field.borrow().clone(), ()) } else { (e, ()) })
+        }
+        fn focused(&self) -> Option<(Element, ())> {
+            Some((self.field.borrow().clone(), ()))
+        }
+        fn read(&self, _: &()) -> Option<Element> {
+            Some(self.field.borrow().clone())
+        }
+        fn app_name(&self, pid: u32) -> String {
+            if pid == 2 { "Google Chrome".into() } else { "Ledger".into() }
+        }
+        fn capture(&self, _: f64, _: f64, _: Option<Bounds>) -> Option<Shot> {
+            Some(Shot::default())
+        }
+    }
+
+    fn run(fake: &Fake, skip: Skip, raws: Vec<Raw>, between: impl Fn(usize)) -> Vec<Action> {
+        let out = RefCell::new(Vec::new());
+        let mut p = Pipeline::new(fake, skip, |a| out.borrow_mut().push(a));
+        for (i, raw) in raws.into_iter().enumerate() {
+            p.handle(raw);
+            between(i);
+        }
+        p.flush(false);
+        drop(p);
+        out.into_inner()
+    }
+
+    fn el(role: Role, name: &str, pid: u32) -> Element {
+        Element { role, name: name.into(), pid, ..Element::default() }
+    }
+
+    #[test]
+    fn clicks_typing_and_enter_become_actions() {
+        let fake = Fake {
+            at: vec![el(Role::TextField, "", 1), el(Role::Button, "Save", 1), el(Role::Button, "Inbox", std::process::id())],
+            field: RefCell::new(Element { value: Some(String::new()), ..el(Role::TextField, "Amount", 1) }),
+        };
+        let raws = vec![Raw::Down { x: 0.0, y: 0.0 }, Raw::Key(Key::Enter), Raw::Down { x: 2.0, y: 0.0 }, Raw::Down { x: 1.0, y: 0.0 }];
+        let acts = run(&fake, Box::new(|_, _| false), raws, |i| {
+            if i == 0 {
+                fake.field.borrow_mut().value = Some("120".into());
+            }
+        });
+        let got: Vec<_> = acts.iter().map(|a| (a.kind, a.element.name.as_str(), a.element.value.as_deref(), a.key.as_deref())).collect();
+        assert_eq!(got, vec![(Kind::Input, "Amount", Some("120"), None), (Kind::Key, "Amount", Some("120"), Some("Enter")), (Kind::Click, "Save", None, None)]);
+        assert!(acts.iter().all(|a| a.app == "Ledger"));
+    }
+
+    #[test]
+    fn sensitive_values_and_skipped_apps_stay_out() {
+        let fake = Fake {
+            at: vec![el(Role::TextField, "", 1), el(Role::Link, "Docs", 2)],
+            field: RefCell::new(Element { value: Some(String::new()), sensitive: true, ..el(Role::TextField, "Password", 1) }),
+        };
+        let raws = vec![Raw::Down { x: 0.0, y: 0.0 }, Raw::Down { x: 1.0, y: 0.0 }];
+        let acts = run(&fake, Box::new(|_, app| is_browser(app)), raws, |i| {
+            if i == 0 {
+                fake.field.borrow_mut().value = Some("hunter2".into());
+            }
+        });
+        assert_eq!(acts.len(), 1);
+        assert_eq!((acts[0].kind, acts[0].element.value.as_deref(), acts[0].element.sensitive), (Kind::Input, None, true));
+    }
+}

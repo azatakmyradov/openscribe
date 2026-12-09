@@ -94,6 +94,7 @@ try {
   ]);
   assert.ok(!JSON.stringify(g).includes('hunter2'), 'the password never reaches the app');
   assert.ok(g.steps.every((s) => s.image), 'every step has a screenshot');
+  assert.deepEqual(g.steps.map((s) => s.redactions.length), [0, 0, 0, 0, 1, 1, 1], 'the filled password field is masked in every later screenshot');
   for (const s of g.steps) assert.ok(existsSync(join(data, 'media', s.image)), `${s.image} saved`);
   console.log(`media: ${g.steps.map((s) => s.image).join(' ')}`);
   console.log('e2e: ok');

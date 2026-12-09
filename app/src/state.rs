@@ -2,16 +2,18 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
+use std::thread::JoinHandle;
 
 use openscribe_core::capture::Capture;
 use openscribe_core::export::Format;
 use openscribe_core::feedback;
 use openscribe_core::model::{FeedbackKind, Guide, Id, Library, MediaName, Rect, Section, SectionBody, Sop, SopStatus, Step, StepKind, now};
 use openscribe_core::sop::{self, Template};
-use rune::{Image, ImageCache, Pixels, TextEdit};
+use openscribe_native::Permission;
+use rune::{Image, ImageCache, Pixels, TextEdit, Tx};
 use rune_kit::shell::PaneState;
 
-use crate::worker::{Cmd, Inbox, Msg, Ready};
+use crate::worker::{Cmd, Desktop, Inbox, Msg, Ready};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Screen {
@@ -89,6 +91,7 @@ pub enum Modal {
     Confirm(Confirm),
     AddGuides { sop: Id, section: Id, picked: Vec<Id> },
     Connect,
+    Permissions,
 }
 
 pub struct Notice {
@@ -142,6 +145,27 @@ pub struct App {
     pub cache: Option<ImageCache>,
     pub inbox: Option<Inbox>,
     pub worker: Option<Sender<Cmd>>,
+    pub worker_thread: Option<JoinHandle<()>>,
+    pub desktop: Desktop,
+    pub desktop_supported: bool,
+    pub permissions_needed: bool,
+    pub permissions: Permissions,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Permissions {
+    pub accessibility: bool,
+    pub screen_recording: bool,
+}
+
+impl Permissions {
+    pub fn check() -> Permissions {
+        Permissions { accessibility: openscribe_native::granted(Permission::Accessibility), screen_recording: openscribe_native::granted(Permission::ScreenRecording) }
+    }
+
+    pub fn all(self) -> bool {
+        self.accessibility && self.screen_recording
+    }
 }
 
 pub const NOTICE_SECS: f64 = 5.0;
@@ -176,6 +200,11 @@ pub fn init() -> App {
         cache: None,
         inbox: None,
         worker: None,
+        worker_thread: None,
+        desktop: Desktop::Idle,
+        desktop_supported: openscribe_native::SUPPORTED,
+        permissions_needed: cfg!(target_os = "macos"),
+        permissions: Permissions { accessibility: false, screen_recording: false },
     }
 }
 
@@ -215,6 +244,68 @@ impl App {
             _ => ThemePref::System,
         };
         self.loaded = true;
+        let interrupted: Vec<Id> = self.lib.guides.iter().filter(|g| g.recording).map(|g| g.id.clone()).collect();
+        for id in interrupted {
+            self.update_guide(&id, |g| g.recording = false);
+        }
+    }
+
+    pub fn recording(&self) -> Option<(&Id, bool)> {
+        match &self.desktop {
+            Desktop::Recording { guide, paused } => Some((guide, *paused)),
+            Desktop::Idle => None,
+        }
+    }
+
+    pub fn start_recording(&mut self, tx: &mut Tx) {
+        self.menu = None;
+        if self.recording().is_some() {
+            return;
+        }
+        if !self.desktop_supported {
+            self.modal = Some(Modal::Connect);
+            return;
+        }
+        if self.permissions_needed {
+            self.permissions = Permissions::check();
+        }
+        if self.permissions_needed && !self.permissions.all() {
+            self.modal = Some(Modal::Permissions);
+            return;
+        }
+        self.modal = None;
+        self.commit_edit();
+        self.send(Cmd::Record);
+        tx.minimize();
+    }
+
+    pub fn toggle_pause(&mut self) {
+        if let Some((_, paused)) = self.recording() {
+            self.send(Cmd::Pause(!paused));
+        }
+    }
+
+    pub fn stop_recording(&mut self, tx: &mut Tx) {
+        if self.recording().is_none() {
+            return;
+        }
+        self.send(Cmd::StopRecording);
+        if let Some(key) = tx.window_key().map(str::to_owned) {
+            tx.focus_window(key);
+        }
+    }
+
+    pub fn allow(&mut self, p: Permission) {
+        openscribe_native::request(p);
+        openscribe_native::open_settings(p);
+    }
+
+    pub fn shut_down(&mut self) {
+        self.commit_edit();
+        self.worker = None;
+        if let Some(t) = self.worker_thread.take() {
+            let _ = t.join();
+        }
     }
 
     pub fn go(&mut self, screen: Screen) {
@@ -278,6 +369,9 @@ impl App {
         self.send(Cmd::SaveGuide(g));
         self.go(Screen::Guide(id));
         self.focus_field(Field::GuideTitle);
+        if let Some(e) = &mut self.editing {
+            e.edit.anchor = 0;
+        }
     }
 
     pub fn duplicate_guide(&mut self, id: &str) {
@@ -382,11 +476,21 @@ impl App {
     }
 
     pub fn update_sop(&mut self, id: &str, f: impl FnOnce(&mut Sop)) {
-        if let Some(s) = self.lib.sop_mut(id) {
-            f(s);
-            s.updated = now();
-            let s = s.clone();
-            self.send(Cmd::SaveSop(s));
+        let Some(s) = self.lib.sop_mut(id) else { return };
+        let before = s.clone();
+        f(s);
+        if *s == before {
+            return;
+        }
+        let reopened = before.status == SopStatus::Approved && s.status == SopStatus::Approved;
+        if reopened {
+            sop::set_status(s, SopStatus::Draft);
+        }
+        s.updated = now();
+        let s = s.clone();
+        self.send(Cmd::SaveSop(s));
+        if reopened {
+            self.notify("Back to draft", Some("Approved SOPs change through a new version. Approve it again when you're done.".into()));
         }
     }
 
@@ -649,6 +753,12 @@ impl App {
                     (n, f) => self.notify(format!("Added {n} steps"), Some(format!("{f} file(s) weren't PNG or JPEG images."))),
                 }
             }
+            Msg::Desktop(d) => self.desktop = d,
+            Msg::Retitle { guide, title, only_if } => {
+                if self.lib.guide(&guide).is_some_and(|g| g.title == only_if) {
+                    self.update_guide(&guide, |g| g.title = title);
+                }
+            }
             Msg::Error(e) => self.fail("Something went wrong", e),
         }
     }
@@ -663,7 +773,7 @@ impl App {
                 if !matches!(self.screen, Screen::Guide(_) | Screen::Sop(_)) || self.editing.is_none() {
                     self.go(Screen::Guide(id));
                 }
-                self.notify("Recording", Some(format!("Capturing “{title}” from your browser")));
+                self.notify("Recording", Some(format!("Capturing “{title}”")));
             }
             Capture::Step { guide, step } => self.update_guide(&guide, |g| g.steps.push(step)),
             Capture::Finished { guide } => {
