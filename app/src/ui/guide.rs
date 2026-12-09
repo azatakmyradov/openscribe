@@ -127,7 +127,7 @@ fn meta(ui: &Ui, g: &Guide) -> El {
                 .radius(10.0)
                 .fill(theme::recording().alpha(0.14))
                 .child(el().size(6.0, 6.0).radius(3.0).fill(theme::recording()))
-                .child(text("Recording from your browser").font(ui.k.ty.small_medium).color(theme::recording())),
+                .child(text("Recording…").font(ui.k.ty.small_medium).color(theme::recording())),
         );
     }
     r = r.child(text(format!("{} · edited {}", plural(g.action_count(), "step", "steps"), ago(g.updated, ui.s.wall))).font(ui.k.ty.small).color(ui.k.c.text_muted));
@@ -365,7 +365,7 @@ pub fn view(ui: &Ui, id: &str, layer: &mut Vec<El>) -> El {
             ui,
             &theme::IMAGE,
             if g.recording { "Waiting for your first click" } else { "No steps yet" },
-            if g.recording { "Do the task in your browser. Each click shows up here as a step." } else { "Add steps below, or drag screenshots here." },
+            if g.recording { "Do the task now. Each click shows up here as a step." } else { "Add steps below, or drag screenshots here." },
             None,
         ));
     }

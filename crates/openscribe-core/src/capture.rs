@@ -88,43 +88,74 @@ impl Drop for CaptureServer {
     }
 }
 
+struct Session {
+    joined: Option<Id>,
+    covering: bool,
+}
+
 #[derive(Default)]
 struct Open {
     attach: Option<Id>,
-    sessions: HashMap<Id, Option<Id>>,
+    paused: bool,
+    sessions: HashMap<Id, Session>,
+}
+
+enum Route {
+    Missing,
+    Paused,
+    Guide(Id),
 }
 
 /// The browser sessions the server has open. While `attach_to` names a guide, new sessions add
-/// their steps to it instead of starting a guide of their own.
+/// their steps to it instead of starting a guide of their own, and stop when it stops.
 #[derive(Default)]
 pub struct Sessions(Mutex<Open>);
 
 impl Sessions {
-    pub fn attach_to(&self, guide: Option<Id>) {
-        if let Ok(mut o) = self.0.lock() {
-            o.attach = guide;
-        }
+    fn lock(&self) -> std::sync::MutexGuard<'_, Open> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    pub fn any_open(&self) -> bool {
-        self.0.lock().is_ok_and(|o| !o.sessions.is_empty())
+    pub fn attach_to(&self, guide: Option<Id>) {
+        let mut o = self.lock();
+        if guide.is_none() {
+            o.sessions.retain(|_, s| s.joined.is_none());
+        }
+        o.attach = guide;
+        o.paused = false;
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.lock().paused = paused;
+    }
+
+    pub fn covering(&self) -> bool {
+        self.lock().sessions.values().any(|s| s.covering)
     }
 
     fn open(&self) -> (Id, Option<Id>) {
-        let mut o = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut o = self.lock();
         let session = new_id();
-        let attached = o.attach.clone();
-        o.sessions.insert(session.clone(), attached.clone());
-        (session, attached)
+        let joined = o.attach.clone();
+        o.sessions.insert(session.clone(), Session { joined: joined.clone(), covering: true });
+        (session, joined)
     }
 
-    fn guide(&self, session: &str) -> Option<Id> {
-        let o = self.0.lock().ok()?;
-        o.sessions.get(session).map(|a| a.clone().unwrap_or_else(|| session.to_string()))
+    fn route(&self, session: &str) -> Route {
+        let o = self.lock();
+        match o.sessions.get(session) {
+            None => Route::Missing,
+            Some(Session { joined: Some(_), .. }) if o.paused => Route::Paused,
+            Some(Session { joined, .. }) => Route::Guide(joined.clone().unwrap_or_else(|| session.to_string())),
+        }
+    }
+
+    fn cover(&self, session: &str, covering: bool) -> bool {
+        self.lock().sessions.get_mut(session).map(|s| s.covering = covering).is_some()
     }
 
     fn close(&self, session: &str) -> Option<Option<Id>> {
-        self.0.lock().ok()?.sessions.remove(session)
+        self.lock().sessions.remove(session).map(|s| s.joined)
     }
 }
 
@@ -207,8 +238,10 @@ fn handle(ctx: &Ctx, mut req: Request) {
             reply(req, 201, json!({ "guide_id": session }))
         }
         (Method::Post, ["v1", "sessions", id, "steps"]) => {
-            let Some(guide) = ctx.sessions.guide(id) else {
-                return reply(req, 404, json!({ "error": "no such recording" }));
+            let guide = match ctx.sessions.route(id) {
+                Route::Missing => return reply(req, 404, json!({ "error": "no such recording" })),
+                Route::Paused => return reply(req, 202, json!({ "paused": true })),
+                Route::Guide(g) => g,
             };
             let input: StepIn = match serde_json::from_slice(&bytes) {
                 Ok(v) => v,
@@ -222,6 +255,10 @@ fn handle(ctx: &Ctx, mut req: Request) {
                 }
                 Err(e) => reply(req, 400, json!({ "error": e })),
             }
+        }
+        (Method::Post, ["v1", "sessions", id, "cover"]) => {
+            let covering = serde_json::from_slice::<serde_json::Value>(&bytes).ok().and_then(|v| v["covering"].as_bool()).unwrap_or(true);
+            if ctx.sessions.cover(id, covering) { reply(req, 200, json!({ "ok": true })) } else { reply(req, 404, json!({ "error": "no such recording" })) }
         }
         (Method::Post, ["v1", "sessions", id, "finish"]) => {
             match ctx.sessions.close(id) {
@@ -348,7 +385,9 @@ mod tests {
         assert_eq!(step.click, Some((0.5, 0.5)));
         assert_eq!(step.target, Some(Rect { x: 0.4, y: 0.4, w: 0.2, h: 0.2 }));
         assert_eq!(step.redactions, vec![Rect { x: 0.0, y: 0.0, w: 0.5, h: 0.2 }]);
-        assert!(sessions.any_open());
+        assert!(sessions.covering());
+        assert_eq!(http(port, "POST", &format!("/v1/sessions/{id}/cover"), Some("secret"), r#"{"covering":false}"#).0, 200);
+        assert!(!sessions.covering());
         assert!(dir.path().join(step.image.unwrap()).exists());
 
         let bad = json!({ "kind": "click", "screenshot": "data:text/html;base64,PGI+" });
@@ -360,14 +399,20 @@ mod tests {
         assert_eq!(http(port, "POST", &format!("/v1/sessions/{id}/finish"), Some("secret"), "").0, 200);
         assert_eq!(rx.recv().unwrap(), Capture::Finished { guide: id.clone() });
         assert_eq!(http(port, "POST", &format!("/v1/sessions/{id}/finish"), Some("secret"), "").0, 404);
-        assert!(!sessions.any_open());
+        assert!(!sessions.covering());
 
         sessions.attach_to(Some("desktop".into()));
         let (_, res) = http(port, "POST", "/v1/sessions", Some("secret"), "{}");
         let joined = res["guide_id"].as_str().unwrap().to_string();
         assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &step_json()).0, 201);
         assert!(matches!(rx.recv().unwrap(), Capture::Step { guide, .. } if guide == "desktop"));
-        assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/finish"), Some("secret"), "").0, 200);
+        sessions.set_paused(true);
+        assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &step_json()).0, 202);
+        sessions.set_paused(false);
+        assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &step_json()).0, 201);
+        assert!(matches!(rx.recv().unwrap(), Capture::Step { guide, .. } if guide == "desktop"));
+        sessions.attach_to(None);
+        assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &step_json()).0, 404);
         assert!(rx.try_recv().is_err());
         drop(server);
         assert!(TcpStream::connect(("127.0.0.1", port)).is_err());

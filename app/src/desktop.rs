@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use openscribe_core::capture::{Capture, Sessions, StepParts, make_step};
@@ -31,11 +31,18 @@ pub fn start(media: &Path, sessions: &Arc<Sessions>, inbox: &Inbox) -> Result<Se
     guide.recording = true;
     let id = guide.id.clone();
     let browser_busy = sessions.clone();
-    let skip = Box::new(move |_: u32, app: &str| openscribe_native::is_browser(app) && browser_busy.any_open());
+    let skip = Box::new(move |_: u32, app: &str| openscribe_native::is_browser(app) && browser_busy.covering());
     let (out, media, gid, titled) = (inbox.clone(), media.to_path_buf(), id.clone(), AtomicBool::new(false));
-    let recorder = Recorder::start(skip, move |a| deliver(&out, &media, &gid, &titled, a))?;
+    let published = Arc::new(Mutex::new(()));
+    let publishing = published.lock().unwrap_or_else(PoisonError::into_inner);
+    let wait = published.clone();
+    let recorder = Recorder::start(skip, move |a| {
+        drop(wait.lock());
+        deliver(&out, &media, &gid, &titled, a);
+    })?;
     inbox.push(Msg::Capture(Capture::Started(guide)));
     sessions.attach_to(Some(id.clone()));
+    drop(publishing);
     Ok(Session { guide: id, recorder })
 }
 

@@ -128,6 +128,10 @@
     true,
   );
 
+  chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+    if (msg?.type === 'page') reply({ masks: masks(), viewport: { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight } });
+  });
+
   const editing = new WeakMap();
   const editHost = (el) => (el instanceof HTMLElement && el.isContentEditable ? el.closest('[contenteditable]:not([contenteditable=false])') || el : null);
 

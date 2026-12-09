@@ -224,7 +224,7 @@ unsafe extern "C-unwind" fn tap_callback(
         }
     } else if kind == CGEventType::LeftMouseDown {
         let at = CGEvent::location(Some(event_ref));
-        let _ = state.tx.send(Raw::Down { x: at.x, y: at.y });
+        let _ = state.tx.send(Raw::Down { x: at.x, y: at.y, at: std::time::Instant::now() });
     } else if kind == CGEventType::KeyDown && CGEvent::integer_value_field(Some(event_ref), CGEventField::KeyboardEventAutorepeat) == 0 {
         let keycode = CGEvent::integer_value_field(Some(event_ref), CGEventField::KeyboardEventKeycode);
         if let Some(key) = key_for(keycode, CGEvent::flags(Some(event_ref))) {

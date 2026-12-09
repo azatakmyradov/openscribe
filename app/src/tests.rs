@@ -79,6 +79,7 @@ fn deleting_a_guide_removes_it_from_sop_procedures() {
     s.create_sop();
     let Screen::Sop(sop) = s.screen.clone() else { panic!("SOP not opened") };
     assert_eq!(s.lib.sop(&sop).unwrap().guide_ids().cloned().collect::<Vec<_>>(), vec![id.clone()]);
+    s.set_sop_status(&sop, SopStatus::Approved);
     sent(&rx);
 
     s.delete_guide(&id);
@@ -88,6 +89,7 @@ fn deleting_a_guide_removes_it_from_sop_procedures() {
         SectionBody::Text(_) => None,
     }).collect();
     assert!(left.iter().all(Vec::is_empty));
+    assert_eq!(s.lib.sop(&sop).unwrap().status, SopStatus::Draft);
     let cmds = sent(&rx);
     assert!(cmds.iter().any(|c| matches!(c, Cmd::SaveSop(x) if x.id == sop)));
     assert!(cmds.iter().any(|c| matches!(c, Cmd::DeleteGuide(x) if *x == id)));

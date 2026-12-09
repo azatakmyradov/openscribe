@@ -1,7 +1,7 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::mpsc;
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
@@ -67,9 +67,13 @@ pub enum Key {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Raw {
-    Down { x: f64, y: f64 },
+    Down { x: f64, y: f64, at: Instant },
     Key(Key),
+    Pause(bool),
 }
+
+const STALE: Duration = Duration::from_secs(1);
+const FOCUS_SETTLE: Duration = Duration::from_millis(120);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shot {
@@ -129,7 +133,7 @@ pub(crate) trait Backend {
 pub type Skip = Box<dyn Fn(u32, &str) -> bool + Send>;
 
 pub struct Recorder {
-    paused: Arc<AtomicBool>,
+    tx: Option<mpsc::Sender<Raw>>,
     hook: Option<platform::Hook>,
     worker: Option<JoinHandle<()>>,
 }
@@ -138,14 +142,12 @@ impl Recorder {
     pub fn start(skip: Skip, sink: impl Fn(Action) + Send + 'static) -> Result<Recorder, String> {
         let (tx, rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel();
-        let paused = Arc::new(AtomicBool::new(false));
-        let worker_paused = paused.clone();
         let worker = std::thread::Builder::new()
             .name("openscribe-native".into())
             .spawn(move || match platform::Backend::new() {
                 Ok(backend) => {
                     let _ = ready_tx.send(Ok(()));
-                    Pipeline::new(&backend, skip, sink).run(rx, &worker_paused);
+                    Pipeline::new(&backend, skip, sink).run(rx);
                 }
                 Err(e) => {
                     let _ = ready_tx.send(Err(e));
@@ -156,27 +158,26 @@ impl Recorder {
             let _ = worker.join();
             return Err(e);
         }
-        let hook = match platform::Hook::start(tx) {
+        let hook = match platform::Hook::start(tx.clone()) {
             Ok(h) => h,
             Err(e) => {
                 let _ = worker.join();
                 return Err(e);
             }
         };
-        Ok(Recorder { paused, hook: Some(hook), worker: Some(worker) })
+        Ok(Recorder { tx: Some(tx), hook: Some(hook), worker: Some(worker) })
     }
 
     pub fn set_paused(&self, paused: bool) {
-        self.paused.store(paused, Ordering::SeqCst);
-    }
-
-    pub fn is_paused(&self) -> bool {
-        self.paused.load(Ordering::SeqCst)
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Raw::Pause(paused));
+        }
     }
 }
 
 impl Drop for Recorder {
     fn drop(&mut self) {
+        self.tx = None;
         self.hook = None;
         if let Some(w) = self.worker.take() {
             let _ = w.join();
@@ -191,19 +192,16 @@ struct Pipeline<'a, B: Backend, F: Fn(Action)> {
     own: u32,
     names: HashMap<u32, String>,
     editing: Option<(Element, B::Handle)>,
+    paused: bool,
 }
 
 impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
     fn new(backend: &'a B, skip: Skip, sink: F) -> Self {
-        Pipeline { backend, skip, sink, own: std::process::id(), names: HashMap::new(), editing: None }
+        Pipeline { backend, skip, sink, own: std::process::id(), names: HashMap::new(), editing: None, paused: false }
     }
 
-    fn run(mut self, rx: mpsc::Receiver<Raw>, paused: &AtomicBool) {
+    fn run(mut self, rx: mpsc::Receiver<Raw>) {
         for raw in rx {
-            if paused.load(Ordering::SeqCst) {
-                self.editing = None;
-                continue;
-            }
             self.handle(raw);
         }
         self.flush(false);
@@ -224,7 +222,16 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
 
     fn handle(&mut self, raw: Raw) {
         match raw {
-            Raw::Down { x, y } => {
+            Raw::Pause(true) => {
+                self.flush(false);
+                self.paused = true;
+            }
+            Raw::Pause(false) => {
+                self.editing = None;
+                self.paused = false;
+            }
+            _ if self.paused => {}
+            Raw::Down { x, y, at } => {
                 self.flush(false);
                 let Some((element, handle)) = self.backend.element_at(x, y) else { return };
                 let Some(app) = self.allowed(element.pid) else { return };
@@ -232,11 +239,12 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
                     self.editing = Some((element, handle));
                     return;
                 }
-                let shot = self.backend.capture(x, y, element.bounds);
+                let shot = if at.elapsed() < STALE { self.backend.capture(x, y, element.bounds) } else { None };
                 (self.sink)(Action { kind: Kind::Click, element, key: None, app, shot });
             }
             Raw::Key(Key::Tab) => {
                 self.flush(false);
+                std::thread::sleep(FOCUS_SETTLE);
                 self.editing = self.backend.focused().filter(|(e, _)| e.role.is_text() && e.pid != self.own);
             }
             Raw::Key(Key::Enter) => {
@@ -327,6 +335,10 @@ mod tests {
         out.into_inner()
     }
 
+    fn down(x: f64) -> Raw {
+        Raw::Down { x, y: 0.0, at: Instant::now() }
+    }
+
     fn el(role: Role, name: &str, pid: u32) -> Element {
         Element { role, name: name.into(), pid, ..Element::default() }
     }
@@ -337,7 +349,7 @@ mod tests {
             at: vec![el(Role::TextField, "", 1), el(Role::Button, "Save", 1), el(Role::Button, "Inbox", std::process::id())],
             field: RefCell::new(Element { value: Some(String::new()), ..el(Role::TextField, "Amount", 1) }),
         };
-        let raws = vec![Raw::Down { x: 0.0, y: 0.0 }, Raw::Key(Key::Enter), Raw::Down { x: 2.0, y: 0.0 }, Raw::Down { x: 1.0, y: 0.0 }];
+        let raws = vec![down(0.0), Raw::Key(Key::Enter), down(2.0), down(1.0)];
         let acts = run(&fake, Box::new(|_, _| false), raws, |i| {
             if i == 0 {
                 fake.field.borrow_mut().value = Some("120".into());
@@ -354,7 +366,7 @@ mod tests {
             at: vec![el(Role::TextField, "", 1), el(Role::Link, "Docs", 2)],
             field: RefCell::new(Element { value: Some(String::new()), sensitive: true, ..el(Role::TextField, "Password", 1) }),
         };
-        let raws = vec![Raw::Down { x: 0.0, y: 0.0 }, Raw::Down { x: 1.0, y: 0.0 }];
+        let raws = vec![down(0.0), down(1.0)];
         let acts = run(&fake, Box::new(|_, app| is_browser(app)), raws, |i| {
             if i == 0 {
                 fake.field.borrow_mut().value = Some("hunter2".into());
@@ -362,5 +374,29 @@ mod tests {
         });
         assert_eq!(acts.len(), 1);
         assert_eq!((acts[0].kind, acts[0].element.value.as_deref(), acts[0].element.sensitive), (Kind::Input, None, true));
+    }
+
+    #[test]
+    fn typing_while_paused_never_lands() {
+        let fake = Fake {
+            at: vec![el(Role::TextField, "", 1), el(Role::Button, "Save", 1)],
+            field: RefCell::new(Element { value: Some(String::new()), ..el(Role::TextField, "Note", 1) }),
+        };
+        let raws = vec![down(0.0), Raw::Pause(true), Raw::Pause(false), down(1.0)];
+        let acts = run(&fake, Box::new(|_, _| false), raws, |i| {
+            if i == 1 {
+                fake.field.borrow_mut().value = Some("private".into());
+            }
+        });
+        let got: Vec<_> = acts.iter().map(|a| (a.kind, a.element.name.as_str())).collect();
+        assert_eq!(got, vec![(Kind::Click, "Save")]);
+    }
+
+    #[test]
+    fn late_clicks_keep_their_step_but_not_a_stale_screenshot() {
+        let fake = Fake { at: vec![el(Role::Button, "Save", 1)], ..Fake::default() };
+        let late = Raw::Down { x: 0.0, y: 0.0, at: Instant::now() - STALE * 2 };
+        let acts = run(&fake, Box::new(|_, _| false), vec![late, down(0.0)], |_| {});
+        assert_eq!(acts.iter().map(|a| a.shot.is_some()).collect::<Vec<_>>(), vec![false, true]);
     }
 }

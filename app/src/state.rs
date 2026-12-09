@@ -301,6 +301,13 @@ impl App {
     }
 
     pub fn shut_down(&mut self) {
+        if self.recording().is_some() {
+            self.send(Cmd::StopRecording);
+        }
+        let (done, flushed) = std::sync::mpsc::channel();
+        self.send(Cmd::Flush(done));
+        let _ = flushed.recv_timeout(std::time::Duration::from_secs(5));
+        self.poll_inbox();
         self.commit_edit();
         self.worker = None;
         if let Some(t) = self.worker_thread.take() {
@@ -394,21 +401,15 @@ impl App {
     pub fn delete_guide(&mut self, id: &str) {
         let Some(pos) = self.lib.guides.iter().position(|g| g.id == id) else { return };
         let g = self.lib.guides.remove(pos);
-        for sop in &mut self.lib.sops {
-            let mut changed = false;
-            for sec in &mut sop.sections {
-                if let SectionBody::Guides(ids) = &mut sec.body {
-                    let before = ids.len();
-                    ids.retain(|x| x != id);
-                    changed |= ids.len() != before;
+        let using: Vec<Id> = self.lib.sops_using(id).into_iter().map(|s| s.id.clone()).collect();
+        for sop in using {
+            self.update_sop(&sop, |s| {
+                for sec in &mut s.sections {
+                    if let SectionBody::Guides(ids) = &mut sec.body {
+                        ids.retain(|x| x != id);
+                    }
                 }
-            }
-            if changed {
-                sop.updated = now();
-                if let Some(w) = &self.worker {
-                    let _ = w.send(Cmd::SaveSop(sop.clone()));
-                }
-            }
+            });
         }
         self.send(Cmd::DeleteGuide(g.id));
         if matches!(&self.screen, Screen::Guide(x) if x == id) {

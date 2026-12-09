@@ -12,13 +12,13 @@ use windows::Win32::System::Threading::{
     GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTogglePattern, IUIAutomationTreeWalker,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern, IUIAutomationTogglePattern, IUIAutomationTreeWalker,
     IUIAutomationValuePattern, ToggleState_Off, ToggleState_On, UIA_ButtonControlTypeId, UIA_CONTROLTYPE_ID,
     UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId, UIA_DataItemControlTypeId,
     UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_HyperlinkControlTypeId,
     UIA_ListItemControlTypeId, UIA_MenuItemControlTypeId,
     UIA_RadioButtonControlTypeId, UIA_SplitButtonControlTypeId, UIA_TabItemControlTypeId,
-    UIA_TogglePatternId, UIA_TreeItemControlTypeId, UIA_ValuePatternId,
+    UIA_TextPatternId, UIA_TogglePatternId, UIA_TreeItemControlTypeId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_F1, VK_F24, VK_MENU, VK_RETURN, VK_RMENU, VK_SHIFT, VK_TAB};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -31,6 +31,7 @@ use windows::core::PWSTR;
 use crate::{Bounds, Element, Key, Permission, Raw, Role, Shot};
 
 const MAX_PARENT_STEPS: usize = 3;
+const MAX_TEXT: i32 = 4096;
 
 pub fn granted(_: Permission) -> bool {
     true
@@ -164,8 +165,14 @@ fn describe(element: &IUIAutomationElement) -> Option<Element> {
 }
 
 fn text_value(element: &IUIAutomationElement) -> Option<String> {
-    let pattern = unsafe { element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) }.ok()?;
-    unsafe { pattern.CurrentValue() }.ok().map(|v| v.to_string())
+    if let Ok(pattern) = unsafe { element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) }
+        && let Ok(value) = unsafe { pattern.CurrentValue() }
+    {
+        return Some(value.to_string());
+    }
+    let pattern = unsafe { element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) }.ok()?;
+    let range = unsafe { pattern.DocumentRange() }.ok()?;
+    unsafe { range.GetText(MAX_TEXT) }.ok().map(|t| t.to_string())
 }
 
 fn toggle_state(element: &IUIAutomationElement) -> Option<bool> {
@@ -213,7 +220,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
     if code >= 0 && wparam.0 as u32 == WM_LBUTTONDOWN {
         let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
         if info.flags & LLMHF_INJECTED == 0 {
-            emit(Raw::Down { x: f64::from(info.pt.x), y: f64::from(info.pt.y) });
+            emit(Raw::Down { x: f64::from(info.pt.x), y: f64::from(info.pt.y), at: std::time::Instant::now() });
         }
     }
     unsafe { CallNextHookEx(None, code, wparam, lparam) }

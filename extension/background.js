@@ -48,19 +48,19 @@ function enqueue(rec, job) {
   return queue;
 }
 
-async function frontmost(rec, windowId) {
+async function frontmost(rec, windowId, url) {
   const tab = await chrome.tabs.get(rec.tabId).catch(() => null);
-  return !!tab?.active && tab.windowId === windowId;
+  return !!tab?.active && tab.windowId === windowId && (!url || tab.url === url);
 }
 
-async function screenshot(rec, windowId, at) {
+async function screenshot(rec, windowId, at, url) {
   const wait = lastShot + SHOT_GAP_MS - Date.now();
   if (wait > 0) await sleep(wait);
-  if (Date.now() - at > STALE_MS || !(await frontmost(rec, windowId))) return null;
+  if (Date.now() - at > STALE_MS || !(await frontmost(rec, windowId, url))) return null;
   lastShot = Date.now();
   try {
     const shot = await chrome.tabs.captureVisibleTab(windowId, { format: 'jpeg', quality: 88 });
-    return (await frontmost(rec, windowId)) ? shot : null;
+    return (await frontmost(rec, windowId, url)) ? shot : null;
   } catch (e) {
     console.warn('OpenScribe: no screenshot', e);
     return null;
@@ -73,7 +73,7 @@ async function inject(tabId) {
 
 async function sendStep(rec, event, windowId) {
   const { at = Date.now(), ...step } = event;
-  const shot = await screenshot(rec, windowId, at);
+  const shot = await screenshot(rec, windowId, at, step.url);
   await api(`/v1/sessions/${rec.guideId}/steps`, { ...step, screenshot: shot || undefined, masks: shot ? step.masks : [] });
   const now = await recording();
   if (now && now.guideId === rec.guideId) {
@@ -91,11 +91,24 @@ async function start(tabId) {
   } catch {
     throw new Error(tab.url.startsWith('file:') ? 'Allow access to file URLs for OpenScribe in chrome://extensions first' : 'Chrome doesn’t allow recording this page');
   }
+  const page = await chrome.tabs.sendMessage(tab.id, { type: 'page' }).catch(() => ({}));
   const { guide_id } = await api('/v1/sessions', { url: tab.url, page_title: tab.title });
   const rec = { guideId: guide_id, tabId: tab.id, windowId: tab.windowId, steps: 0, failed: 0 };
   await setRecording(rec);
-  enqueue(rec, () => sendStep(rec, { kind: 'navigate', url: tab.url, page_title: tab.title }, tab.windowId));
+  enqueue(rec, () => sendStep(rec, { kind: 'navigate', url: tab.url, page_title: tab.title, masks: page.masks || [], viewport: page.viewport }, tab.windowId));
   return rec;
+}
+
+async function refreshCover() {
+  const rec = await recording();
+  if (!rec) return;
+  const tab = await chrome.tabs.get(rec.tabId).catch(() => null);
+  const win = await chrome.windows.get(rec.windowId).catch(() => null);
+  try {
+    await api(`/v1/sessions/${rec.guideId}/cover`, { covering: !!tab?.active && !!win?.focused });
+  } catch (e) {
+    if (e.status === 404) await setRecording(null);
+  }
 }
 
 async function stop() {
@@ -103,8 +116,12 @@ async function stop() {
   if (!rec) return null;
   await queue;
   const done = (await recording()) || rec;
+  try {
+    await api(`/v1/sessions/${rec.guideId}/finish`, {});
+  } catch (e) {
+    if (e.status !== 404) throw new Error(`Couldn’t reach OpenScribe to finish the guide (${e.message}). Press Stop again once it’s open.`);
+  }
   await setRecording(null);
-  await api(`/v1/sessions/${rec.guideId}/finish`, {});
   return done;
 }
 
@@ -112,6 +129,9 @@ chrome.tabs.onUpdated.addListener(async (tabId, info) => {
   const rec = await recording();
   if (rec && rec.tabId === tabId && info.status === 'complete') await inject(tabId).catch((e) => console.warn('OpenScribe: cannot record this page', e));
 });
+
+chrome.tabs.onActivated.addListener(() => refreshCover());
+chrome.windows.onFocusChanged.addListener(() => refreshCover());
 
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   const rec = await recording();

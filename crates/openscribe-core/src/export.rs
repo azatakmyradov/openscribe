@@ -190,7 +190,7 @@ fn callout(kind: StepKind) -> Option<(&'static str, &'static str)> {
 fn md_literal(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
-        if "\\`*_[]<>#!|~".contains(c) {
+        if "\\`*_[]<>#!|~&".contains(c) {
             out.push('\\');
         }
         out.push(c);
@@ -459,10 +459,10 @@ mod tests {
 
     #[test]
     fn markdown_keeps_captured_text_literal() {
-        let mut g = Guide::new("Pay [now](https://evil.example)");
+        let mut g = Guide::new("Pay [now](https://evil.example) &amp; go");
         g.steps.push(Step::new(StepKind::Action, "Type \"<img src=x>\" into **Note_1**"));
         let text = guide_text(&g);
-        assert!(text.starts_with("# Pay \\[now\\](https://evil.example)"));
+        assert!(text.starts_with("# Pay \\[now\\](https://evil.example) \\&amp; go"));
         assert!(text.contains("**1.** Type \"\\<img src=x\\>\" into **Note\\_1**"));
     }
 
