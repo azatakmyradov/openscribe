@@ -69,6 +69,8 @@ try {
   await sleep(700);
   await app.frameLocator('iframe[title="Saved card"]').locator('button').click({ delay: 120 });
   await sleep(700);
+  await app.locator('#vault input[name=coupon]').fill('SAVE10');
+  await sleep(300);
   await app.click('button[type=submit]', { delay: 120 });
   await sleep(1500);
 
@@ -92,6 +94,7 @@ try {
     'Enter your password into **Your admin password**',
     'Check **Send a welcome email**',
     'Click **Use this card**',
+    'Type "SAVE10" into **Coupon**',
     'Click **Send invite**',
   ]);
   assert.ok(!JSON.stringify(g).includes('hunter2'), 'the password never reaches the app');

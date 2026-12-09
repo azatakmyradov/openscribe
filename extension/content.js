@@ -12,13 +12,15 @@
   function labelText(el) {
     const aria = el.getAttribute('aria-label');
     if (aria) return aria;
+    const root = el.getRootNode?.() || document;
+    const byId = (id) => (root.getElementById ? root.getElementById(id) : root.querySelector?.(`#${CSS.escape(id)}`));
     const by = el.getAttribute('aria-labelledby');
     if (by) {
-      const text = by.split(/\s+/).map((id) => document.getElementById(id)?.innerText || '').join(' ');
+      const text = by.split(/\s+/).map((id) => byId(id)?.innerText || '').join(' ');
       if (clean(text)) return text;
     }
     if (el.id) {
-      const lab = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+      const lab = root.querySelector?.(`label[for="${CSS.escape(el.id)}"]`);
       if (lab) return ownText(lab);
     }
     const wrap = el.closest('label');
@@ -72,7 +74,10 @@
 
   const fieldKey = (el) => {
     const t = target(el);
-    return t.label || t.name || t.placeholder ? [t.tag, t.label, t.name, t.placeholder].join('\u001f') : null;
+    if (t.label || t.name || t.placeholder) return [t.tag, t.label, t.name, t.placeholder].join('\u001f');
+    if (!el.dataset) return null;
+    el.dataset.openscribeField ||= Math.random().toString(36).slice(2);
+    return `anon\u001f${el.dataset.openscribeField}`;
   };
   const editableRoot = (el) => el.isContentEditable && !el.parentElement?.isContentEditable;
 
@@ -117,6 +122,7 @@
       page_title: document.title,
       ...extra,
     };
+    if (kind === 'input') event.field = fieldKey(el);
     if (!top) {
       delete event.rect;
       delete event.viewport;
@@ -133,105 +139,118 @@
   const isTextField = (el) =>
     (el.tagName === 'INPUT' && TEXTUAL.test((el.getAttribute('type') || 'text').toLowerCase())) || el.tagName === 'TEXTAREA' || el.isContentEditable;
   const recordedOnChange = (el) => isTextField(el) || el.tagName === 'SELECT';
-
-  document.addEventListener(
-    'pointerdown',
-    (e) => {
-      if (!e.isTrusted || e.button !== 0) return;
-      const el = e.target.closest?.(INTERACTIVE) || e.target;
-      if (!(el instanceof Element)) return;
-      if (recordedOnChange(el)) return;
-      const toggle = el.tagName === 'INPUT' && /^(checkbox|radio)$/.test(el.type);
-      const role = el.getAttribute('role');
-      const extra = { point: { x: e.clientX, y: e.clientY } };
-      if (toggle) extra.target_checked = !el.checked;
-      else if (role === 'checkbox' || role === 'switch') extra.target_checked = el.getAttribute('aria-checked') !== 'true';
-      const t = target(el);
-      if ('target_checked' in extra) t.checked = extra.target_checked;
-      delete extra.target_checked;
-      send('click', el, { ...extra, target: t });
-    },
-    true,
-  );
+  const real = (e) => (e.composedPath ? e.composedPath()[0] : e.target);
+  const editHost = (el) => (el instanceof HTMLElement && el.isContentEditable ? el.closest('[contenteditable]:not([contenteditable=false])') || el : null);
 
   const firstEdit = new WeakMap();
+  const lastSent = new WeakMap();
+  const editing = new WeakMap();
+  const hooked = new WeakSet();
   const since = (el) => {
     const at = firstEdit.get(el);
     firstEdit.delete(el);
     return at;
   };
 
-  document.addEventListener(
-    'input',
-    (e) => {
-      if (!e.isTrusted) return;
-      const el = editHost(e.target) || e.target;
-      if (!firstEdit.has(el)) firstEdit.set(el, Date.now());
-    },
-    true,
-  );
+  function deepActive() {
+    let a = document.activeElement;
+    while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement;
+    return a;
+  }
 
-  document.addEventListener(
-    'focusout',
-    (e) => {
-      if (isTextField(e.target) && !editHost(e.target)) firstEdit.delete(e.target);
-    },
-    true,
-  );
-
-  document.addEventListener(
-    'change',
-    (e) => {
-      if (!e.isTrusted) return;
-      const el = e.target;
-      if (el.tagName === 'SELECT') {
-        send('select', el, { value: clean(el.selectedOptions[0]?.innerText || el.value) });
-      } else if (isTextField(el)) {
-        send('input', el, { value: isSensitive(el) ? '' : clean(el.value), since: since(el) });
+  function sendEdit(el) {
+    const host = editHost(el);
+    if (host) {
+      const text = host.innerText;
+      const changed = editing.has(host) && text !== editing.get(host);
+      editing.set(host, text);
+      const started = since(host);
+      if (changed && clean(text) && lastSent.get(host) !== text) {
+        lastSent.set(host, text);
+        send('input', host, { value: clean(text), since: started });
       }
-    },
-    true,
-  );
+      return;
+    }
+    if (!isTextField(el)) return;
+    const started = since(el);
+    if (lastSent.get(el) === el.value) return;
+    lastSent.set(el, el.value);
+    send('input', el, { value: isSensitive(el) ? '' : clean(el.value), since: started });
+  }
+
+  function onPointerDown(e) {
+    if (!e.isTrusted || e.button !== 0) return;
+    const start = real(e);
+    const el = start.closest?.(INTERACTIVE) || start;
+    if (!(el instanceof Element)) return;
+    const active = deepActive();
+    if (active && active !== el && !el.contains(active) && firstEdit.has(editHost(active) || active)) sendEdit(active);
+    if (recordedOnChange(el)) return;
+    const toggle = el.tagName === 'INPUT' && /^(checkbox|radio)$/.test(el.type);
+    const role = el.getAttribute('role');
+    const extra = { point: { x: e.clientX, y: e.clientY } };
+    if (toggle) extra.target_checked = !el.checked;
+    else if (role === 'checkbox' || role === 'switch') extra.target_checked = el.getAttribute('aria-checked') !== 'true';
+    const t = target(el);
+    if ('target_checked' in extra) t.checked = extra.target_checked;
+    delete extra.target_checked;
+    send('click', el, { ...extra, target: t });
+  }
+
+  function onChange(e) {
+    if (!e.isTrusted) return;
+    const el = real(e);
+    if (el.tagName === 'SELECT') send('select', el, { value: clean(el.selectedOptions[0]?.innerText || el.value) });
+    else if (isTextField(el) && !editHost(el)) sendEdit(el);
+  }
+
+  function hook(node) {
+    const root = node?.getRootNode?.();
+    if (root instanceof ShadowRoot && !hooked.has(root)) {
+      hooked.add(root);
+      root.addEventListener('change', onChange, true);
+    }
+  }
+
+  function onInput(e) {
+    if (!e.isTrusted) return;
+    const t = real(e);
+    hook(t);
+    const el = editHost(t) || t;
+    if (!firstEdit.has(el)) firstEdit.set(el, Date.now());
+  }
+
+  function onFocusIn(e) {
+    const t = real(e);
+    hook(t);
+    const host = editHost(t);
+    if (host && !editing.has(host)) editing.set(host, host.innerText);
+  }
+
+  function onFocusOut(e) {
+    if (!e.isTrusted) return;
+    const t = real(e);
+    const host = editHost(t);
+    if (host) {
+      if (editing.has(host)) sendEdit(host);
+      editing.delete(host);
+    } else if (isTextField(t)) {
+      firstEdit.delete(t);
+    }
+  }
+
+  function onKeyDown(e) {
+    if (!e.isTrusted || e.key !== 'Enter' || e.isComposing) return;
+    const el = real(e);
+    if (el.tagName !== 'INPUT' || !isTextField(el)) return;
+    setTimeout(() => send('key', el, { key: 'Enter' }), 0);
+  }
+
+  for (const [type, fn] of [['pointerdown', onPointerDown], ['input', onInput], ['change', onChange], ['focusin', onFocusIn], ['focusout', onFocusOut], ['keydown', onKeyDown]]) {
+    document.addEventListener(type, fn, true);
+  }
 
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     if (top && msg?.type === 'page') reply({ masks: masks(new Set(msg.tainted || [])), viewport: { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight } });
   });
-
-  const editing = new WeakMap();
-  const editHost = (el) => (el instanceof HTMLElement && el.isContentEditable ? el.closest('[contenteditable]:not([contenteditable=false])') || el : null);
-
-  document.addEventListener(
-    'focusin',
-    (e) => {
-      const host = editHost(e.target);
-      if (host && !editing.has(host)) editing.set(host, host.innerText);
-    },
-    true,
-  );
-
-  document.addEventListener(
-    'focusout',
-    (e) => {
-      if (!e.isTrusted) return;
-      const host = editHost(e.target);
-      if (!host || !editing.has(host)) return;
-      const before = editing.get(host);
-      editing.delete(host);
-      const started = since(host);
-      if (host.innerText !== before && clean(host.innerText)) send('input', host, { value: clean(host.innerText), since: started });
-    },
-    true,
-  );
-
-  document.addEventListener(
-    'keydown',
-    (e) => {
-      if (!e.isTrusted || e.key !== 'Enter' || e.isComposing) return;
-      const el = e.target;
-      if (el.tagName !== 'INPUT' || !isTextField(el)) return;
-      // Let the field's change event go first, so "Type …" comes before "Press Enter".
-      setTimeout(() => send('key', el, { key: 'Enter' }), 0);
-    },
-    true,
-  );
 })();

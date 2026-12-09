@@ -102,7 +102,7 @@ async function sendStep(rec, event, windowId) {
   }
   if (shot) body.viewport = shot.viewport;
   const saved = await api(`/v1/sessions/${rec.guideId}/steps`, body);
-  const key = saved.taint ? fieldKey(step.target) : null;
+  const key = saved.taint ? step.field || fieldKey(step.target) : null;
   if (key) await update(rec.guideId, (r) => ({ ...r, tainted: [...new Set([...(r.tainted || []), key])] }));
   if (!saved.paused) await update(rec.guideId, (r) => ({ ...r, steps: r.steps + 1 }));
 }

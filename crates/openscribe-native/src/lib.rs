@@ -248,13 +248,14 @@ struct Pipeline<'a, B: Backend, F: Fn(Action)> {
     scrubbed: bool,
     had_pause: bool,
     protected: Vec<(Bounds, B::Handle)>,
+    paused_fields: Vec<B::Handle>,
     paused: bool,
     ignore: Vec<String>,
 }
 
 impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
     fn new(backend: &'a B, skip: Skip, sink: F) -> Self {
-        Pipeline { backend, skip, sink, own: std::process::id(), names: HashMap::new(), editing: None, scrubbed: false, had_pause: false, protected: Vec::new(), paused: false, ignore: Vec::new() }
+        Pipeline { backend, skip, sink, own: std::process::id(), names: HashMap::new(), editing: None, scrubbed: false, had_pause: false, protected: Vec::new(), paused_fields: Vec::new(), paused: false, ignore: Vec::new() }
     }
 
     fn ignoring(mut self, ignore: Vec<String>) -> Self {
@@ -266,13 +267,14 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
         self.editing = self.backend.focused().map(|(e, h)| (guarded(e), h)).filter(|(e, _)| e.role.is_text() && e.pid != self.own);
         self.scrubbed = scrub;
         if let Some((e, h)) = self.editing.clone()
-            && (e.sensitive || (scrub && self.had_pause && has_text(&e)))
+            && (e.sensitive || (self.had_pause && has_text(&e)))
         {
             self.protect(&e, h);
         }
     }
 
     fn protect(&mut self, element: &Element, handle: B::Handle) {
+        self.live_masks();
         if let Some(b) = element.bounds
             && !self.protected.iter().any(|(p, _)| *p == b)
         {
@@ -280,9 +282,18 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
         }
     }
 
+    fn touched_in_pause(&mut self, found: Option<(Element, B::Handle)>) {
+        if let Some((e, h)) = found.map(|(e, h)| (guarded(e), h))
+            && e.role.is_text()
+            && e.pid != self.own
+        {
+            self.paused_fields.push(h);
+        }
+    }
+
     fn live_masks(&mut self) -> Vec<Bounds> {
         let backend = self.backend;
-        self.protected.retain_mut(|(bounds, handle)| match backend.read(handle) {
+        self.protected.retain_mut(|(bounds, handle)| match backend.read(handle).map(guarded) {
             Some(e) if e.sensitive || has_text(&e) => match e.bounds {
                 Some(b) => {
                     *bounds = b;
@@ -292,7 +303,13 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
             },
             _ => false,
         });
-        self.protected.iter().map(|(b, _)| *b).collect()
+        let mut masks: Vec<Bounds> = Vec::new();
+        for (b, _) in &self.protected {
+            if !masks.contains(b) {
+                masks.push(*b);
+            }
+        }
+        masks
     }
 
     fn run(mut self, rx: mpsc::Receiver<Raw>) {
@@ -319,6 +336,20 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
     fn handle(&mut self, raw: Raw) {
         match raw {
             Raw::Pause(paused, ack) => {
+                if paused {
+                    let editing = self.editing.take();
+                    self.touched_in_pause(editing);
+                    let focused = self.backend.focused();
+                    self.touched_in_pause(focused);
+                } else {
+                    for handle in std::mem::take(&mut self.paused_fields) {
+                        if let Some(e) = self.backend.read(&handle).map(guarded)
+                            && (e.sensitive || has_text(&e))
+                        {
+                            self.protect(&e, handle);
+                        }
+                    }
+                }
                 self.editing = None;
                 self.paused = paused;
                 self.had_pause |= paused;
@@ -328,6 +359,17 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
                 if let Some(ack) = ack {
                     let _ = ack.send(());
                 }
+            }
+            Raw::Down { x, y, .. } if self.paused => {
+                if self.backend.owner_at(x, y) != Some(self.own) {
+                    let found = self.backend.element_at(x, y);
+                    self.touched_in_pause(found);
+                }
+            }
+            Raw::Key(Key::Tab, _) if self.paused => {
+                std::thread::sleep(FOCUS_SETTLE);
+                let found = self.backend.focused();
+                self.touched_in_pause(found);
             }
             _ if self.paused => {}
             Raw::Down { x, y, at } => {
@@ -660,6 +702,55 @@ mod tests {
         });
         let masks: Vec<_> = acts.iter().map(|a| a.shot.as_ref().map(|s| s.masks.clone()).unwrap_or_default()).collect();
         assert_eq!(masks, vec![vec![[0.1, 0.1, 0.2, 0.1]], vec![[0.5, 0.1, 0.2, 0.1]], vec![]]);
+    }
+
+    struct Form {
+        fields: RefCell<Vec<Element>>,
+        focus: std::cell::Cell<Option<usize>>,
+    }
+
+    impl Backend for Form {
+        type Handle = usize;
+        fn element_at(&self, x: f64, _: f64) -> Option<(Element, usize)> {
+            let i = x as usize;
+            match self.fields.borrow().get(i) {
+                Some(e) => Some((e.clone(), i)),
+                None => Some((Element { bounds: Some(Bounds { x: 0.0, y: 90.0, w: 10.0, h: 5.0 }), ..el(Role::Button, "Pay", 1) }, 99)),
+            }
+        }
+        fn focused(&self) -> Option<(Element, usize)> {
+            let i = self.focus.get()?;
+            self.fields.borrow().get(i).cloned().map(|e| (e, i))
+        }
+        fn read(&self, h: &usize) -> Option<Element> {
+            self.fields.borrow().get(*h).cloned()
+        }
+        fn app_name(&self, _: u32) -> String {
+            "Shop".into()
+        }
+        fn capture(&self, _: f64, _: f64, _: Option<Bounds>) -> Option<Shot> {
+            Some(Shot { monitor: Bounds { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }, ..Shot::default() })
+        }
+    }
+
+    #[test]
+    fn every_field_filled_while_paused_is_covered_after_resume() {
+        let field = |name: &str, y: f64| Element { value: Some(String::new()), bounds: Some(Bounds { x: 10.0, y, w: 20.0, h: 10.0 }), ..el(Role::TextField, name, 1) };
+        let form = Form { fields: RefCell::new(vec![field("Card", 10.0), field("Code", 30.0)]), focus: std::cell::Cell::new(Some(0)) };
+        let out = RefCell::new(Vec::new());
+        let mut p = Pipeline::new(&form, Box::new(|_, _| false), |a| out.borrow_mut().push(a));
+        p.handle(Raw::Pause(true, None));
+        form.fields.borrow_mut()[0].value = Some("4111".into());
+        form.focus.set(Some(1));
+        p.handle(Raw::Down { x: 1.0, y: 0.0, at: Instant::now() });
+        form.fields.borrow_mut()[1].value = Some("123".into());
+        form.focus.set(None);
+        p.handle(Raw::Pause(false, None));
+        p.handle(Raw::Down { x: 5.0, y: 0.0, at: Instant::now() });
+        drop(p);
+        let acts = out.into_inner();
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].shot.as_ref().unwrap().masks, vec![[0.1, 0.1, 0.2, 0.1], [0.1, 0.3, 0.2, 0.1]]);
     }
 
     #[test]

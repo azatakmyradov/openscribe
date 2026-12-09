@@ -55,6 +55,7 @@ struct StepIn {
     masks: Vec<Box2>,
     at: Option<u64>,
     since: Option<u64>,
+    field: Option<String>,
     shot_start: Option<u64>,
     shot_end: Option<u64>,
 }
@@ -233,7 +234,7 @@ impl Sessions {
             }
         }
         let typed = input.event.kind == EventKind::Input;
-        let key = typed.then(|| field_key(&input.event.target)).flatten();
+        let key = typed.then(|| input.field.clone().filter(|f| !f.is_empty()).or_else(|| field_key(&input.event.target))).flatten();
         if o.paused_during(input.since.unwrap_or(at).min(at), at) {
             let tainted = key.is_some();
             o.tainted.extend(key);
@@ -434,7 +435,13 @@ pub fn make_step(media: &Path, parts: StepParts) -> Result<Step, String> {
     let redactions: Vec<Rect> = parts.redactions.into_iter().map(Rect::clamped).filter(|r| !r.is_empty()).collect();
     let covered = if redactions.is_empty() { None } else { Some(burn(bytes, ext, &redactions)?) };
     step.image = Some(put_media(media, covered.as_deref().unwrap_or(bytes), ext)?);
-    step.redactions = redactions;
+    let mut unique: Vec<Rect> = Vec::new();
+    for r in redactions {
+        if !unique.iter().any(|u| (u.x - r.x).abs() < 1e-4 && (u.y - r.y).abs() < 1e-4 && (u.w - r.w).abs() < 1e-4 && (u.h - r.h).abs() < 1e-4) {
+            unique.push(r);
+        }
+    }
+    step.redactions = unique;
     step.click = parts.click.filter(|_| parts.event.kind == EventKind::Click).map(|(x, y)| (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)));
     step.target = parts.target.map(Rect::clamped).filter(|r| !r.is_empty());
     Ok(step)
@@ -633,6 +640,16 @@ mod tests {
         let Capture::Step { step, .. } = rx.recv().unwrap() else { panic!() };
         assert!(!step.text.contains("private"), "{}", step.text);
         assert!(sessions.settled());
+        let unnamed = |value: &str, at: u64| json!({ "kind": "input", "value": value, "at": at, "field": "anon\u{1f}x1", "target": { "tag": "input" } }).to_string();
+        sessions.set_paused(true);
+        let (status, res) = http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &unnamed("hidden", now_ms()));
+        assert_eq!((status, res["taint"].as_bool()), (202, Some(true)));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        sessions.set_paused(false);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &unnamed("hidden too", now_ms())).0, 201);
+        let Capture::Step { step, .. } = rx.recv().unwrap() else { panic!() };
+        assert!(!step.text.contains("hidden"), "{}", step.text);
         drop(server);
     }
 
