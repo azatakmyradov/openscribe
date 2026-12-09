@@ -301,12 +301,10 @@ impl App {
     }
 
     pub fn shut_down(&mut self) {
-        if self.recording().is_some() {
-            self.send(Cmd::StopRecording);
-        }
+        self.send(Cmd::StopRecording);
         let (done, flushed) = std::sync::mpsc::channel();
         self.send(Cmd::Flush(done));
-        let _ = flushed.recv_timeout(std::time::Duration::from_secs(5));
+        let _ = flushed.recv();
         self.poll_inbox();
         self.commit_edit();
         self.worker = None;

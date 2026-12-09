@@ -65,15 +65,16 @@ pub enum Key {
     Combo(String),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub enum Raw {
     Down { x: f64, y: f64, at: Instant },
     Key(Key),
-    Pause(bool),
+    Pause(bool, Option<mpsc::Sender<()>>),
 }
 
 const STALE: Duration = Duration::from_secs(1);
 const FOCUS_SETTLE: Duration = Duration::from_millis(120);
+const PAUSE_ACK: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shot {
@@ -161,6 +162,7 @@ impl Recorder {
         let hook = match platform::Hook::start(tx.clone()) {
             Ok(h) => h,
             Err(e) => {
+                drop(tx);
                 let _ = worker.join();
                 return Err(e);
             }
@@ -169,8 +171,10 @@ impl Recorder {
     }
 
     pub fn set_paused(&self, paused: bool) {
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(Raw::Pause(paused));
+        let Some(tx) = &self.tx else { return };
+        let (ack, reached) = mpsc::channel();
+        if tx.send(Raw::Pause(paused, Some(ack))).is_ok() {
+            let _ = reached.recv_timeout(PAUSE_ACK);
         }
     }
 }
@@ -222,13 +226,12 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
 
     fn handle(&mut self, raw: Raw) {
         match raw {
-            Raw::Pause(true) => {
-                self.flush(false);
-                self.paused = true;
-            }
-            Raw::Pause(false) => {
+            Raw::Pause(paused, ack) => {
                 self.editing = None;
-                self.paused = false;
+                self.paused = paused;
+                if let Some(ack) = ack {
+                    let _ = ack.send(());
+                }
             }
             _ if self.paused => {}
             Raw::Down { x, y, at } => {
@@ -382,7 +385,7 @@ mod tests {
             at: vec![el(Role::TextField, "", 1), el(Role::Button, "Save", 1)],
             field: RefCell::new(Element { value: Some(String::new()), ..el(Role::TextField, "Note", 1) }),
         };
-        let raws = vec![down(0.0), Raw::Pause(true), Raw::Pause(false), down(1.0)];
+        let raws = vec![down(0.0), Raw::Pause(true, None), Raw::Pause(false, None), down(1.0)];
         let acts = run(&fake, Box::new(|_, _| false), raws, |i| {
             if i == 1 {
                 fake.field.borrow_mut().value = Some("private".into());

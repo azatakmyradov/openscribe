@@ -48,8 +48,8 @@ pub fn start(media: &Path, sessions: &Arc<Sessions>, inbox: &Inbox) -> Result<Se
 
 pub fn stop(session: Session, sessions: &Sessions, inbox: &Inbox) {
     let guide = session.guide.clone();
-    drop(session);
     sessions.attach_to(None);
+    drop(session);
     inbox.push(Msg::Capture(Capture::Finished { guide }));
 }
 

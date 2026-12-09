@@ -73,8 +73,9 @@ async function inject(tabId) {
 
 async function sendStep(rec, event, windowId) {
   const { at = Date.now(), ...step } = event;
-  const shot = await screenshot(rec, windowId, at, step.url);
-  await api(`/v1/sessions/${rec.guideId}/steps`, { ...step, screenshot: shot || undefined, masks: shot ? step.masks : [] });
+  const shot = step.masks === undefined ? null : await screenshot(rec, windowId, at, step.url);
+  const saved = await api(`/v1/sessions/${rec.guideId}/steps`, { ...step, at, screenshot: shot || undefined, masks: shot ? step.masks : [] });
+  if (saved.paused) return;
   const now = await recording();
   if (now && now.guideId === rec.guideId) {
     now.steps += 1;
@@ -93,9 +94,9 @@ async function start(tabId) {
   }
   const page = await chrome.tabs.sendMessage(tab.id, { type: 'page' }).catch(() => ({}));
   const { guide_id } = await api('/v1/sessions', { url: tab.url, page_title: tab.title });
-  const rec = { guideId: guide_id, tabId: tab.id, windowId: tab.windowId, steps: 0, failed: 0 };
+  const rec = { guideId: guide_id, tabId: tab.id, windowId: tab.windowId, steps: 0, failed: 0, injected: true };
   await setRecording(rec);
-  enqueue(rec, () => sendStep(rec, { kind: 'navigate', url: tab.url, page_title: tab.title, masks: page.masks || [], viewport: page.viewport }, tab.windowId));
+  enqueue(rec, () => sendStep(rec, { kind: 'navigate', url: tab.url, page_title: tab.title, masks: page.masks, viewport: page.viewport }, tab.windowId));
   return rec;
 }
 
@@ -105,7 +106,7 @@ async function refreshCover() {
   const tab = await chrome.tabs.get(rec.tabId).catch(() => null);
   const win = await chrome.windows.get(rec.windowId).catch(() => null);
   try {
-    await api(`/v1/sessions/${rec.guideId}/cover`, { covering: !!tab?.active && !!win?.focused });
+    await api(`/v1/sessions/${rec.guideId}/cover`, { covering: !!rec.injected && !!tab?.active && !!win?.focused });
   } catch (e) {
     if (e.status === 404) await setRecording(null);
   }
@@ -125,9 +126,25 @@ async function stop() {
   return done;
 }
 
+async function setInjected(injected) {
+  const rec = await recording();
+  if (!rec) return;
+  rec.injected = injected;
+  await setRecording(rec);
+  await refreshCover();
+}
+
 chrome.tabs.onUpdated.addListener(async (tabId, info) => {
   const rec = await recording();
-  if (rec && rec.tabId === tabId && info.status === 'complete') await inject(tabId).catch((e) => console.warn('OpenScribe: cannot record this page', e));
+  if (!rec || rec.tabId !== tabId) return;
+  if (info.status === 'loading') await setInjected(false);
+  if (info.status === 'complete') {
+    const ok = await inject(tabId).then(
+      () => true,
+      (e) => console.warn('OpenScribe: cannot record this page', e),
+    );
+    if (ok) await setInjected(true);
+  }
 });
 
 chrome.tabs.onActivated.addListener(() => refreshCover());
@@ -135,7 +152,7 @@ chrome.windows.onFocusChanged.addListener(() => refreshCover());
 
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   const rec = await recording();
-  if (rec && rec.tabId === tabId) await stop().catch(() => setRecording(null));
+  if (rec && rec.tabId === tabId) await stop().catch((e) => console.warn('OpenScribe:', e));
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {

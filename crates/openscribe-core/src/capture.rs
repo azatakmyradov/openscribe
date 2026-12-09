@@ -53,6 +53,7 @@ struct StepIn {
     viewport: Option<Box2>,
     #[serde(default)]
     masks: Vec<Box2>,
+    at: Option<u64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -96,8 +97,18 @@ struct Session {
 #[derive(Default)]
 struct Open {
     attach: Option<Id>,
-    paused: bool,
+    pauses: Vec<(u64, Option<u64>)>,
     sessions: HashMap<Id, Session>,
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+impl Open {
+    fn paused_at(&self, at: u64) -> bool {
+        self.pauses.iter().any(|(start, end)| at >= *start && end.is_none_or(|e| at < e))
+    }
 }
 
 enum Route {
@@ -122,11 +133,18 @@ impl Sessions {
             o.sessions.retain(|_, s| s.joined.is_none());
         }
         o.attach = guide;
-        o.paused = false;
+        o.pauses.clear();
     }
 
     pub fn set_paused(&self, paused: bool) {
-        self.lock().paused = paused;
+        let mut o = self.lock();
+        let now = now_ms();
+        match (paused, o.pauses.last_mut()) {
+            (true, Some((_, None))) => {}
+            (true, _) => o.pauses.push((now, None)),
+            (false, Some((_, end @ None))) => *end = Some(now),
+            (false, _) => {}
+        }
     }
 
     pub fn covering(&self) -> bool {
@@ -141,11 +159,11 @@ impl Sessions {
         (session, joined)
     }
 
-    fn route(&self, session: &str) -> Route {
+    fn route(&self, session: &str, at: Option<u64>) -> Route {
         let o = self.lock();
         match o.sessions.get(session) {
             None => Route::Missing,
-            Some(Session { joined: Some(_), .. }) if o.paused => Route::Paused,
+            Some(Session { joined: Some(_), .. }) if o.paused_at(at.unwrap_or_else(now_ms)) => Route::Paused,
             Some(Session { joined, .. }) => Route::Guide(joined.clone().unwrap_or_else(|| session.to_string())),
         }
     }
@@ -238,14 +256,14 @@ fn handle(ctx: &Ctx, mut req: Request) {
             reply(req, 201, json!({ "guide_id": session }))
         }
         (Method::Post, ["v1", "sessions", id, "steps"]) => {
-            let guide = match ctx.sessions.route(id) {
-                Route::Missing => return reply(req, 404, json!({ "error": "no such recording" })),
-                Route::Paused => return reply(req, 202, json!({ "paused": true })),
-                Route::Guide(g) => g,
-            };
             let input: StepIn = match serde_json::from_slice(&bytes) {
                 Ok(v) => v,
                 Err(e) => return reply(req, 400, json!({ "error": e.to_string() })),
+            };
+            let guide = match ctx.sessions.route(id, input.at) {
+                Route::Missing => return reply(req, 404, json!({ "error": "no such recording" })),
+                Route::Paused => return reply(req, 202, json!({ "paused": true })),
+                Route::Guide(g) => g,
             };
             match build_step(ctx, input) {
                 Ok(step) => {
@@ -406,9 +424,15 @@ mod tests {
         let joined = res["guide_id"].as_str().unwrap().to_string();
         assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &step_json()).0, 201);
         assert!(matches!(rx.recv().unwrap(), Capture::Step { guide, .. } if guide == "desktop"));
+        let before = now_ms() - 1;
         sessions.set_paused(true);
+        let during = now_ms();
         assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &step_json()).0, 202);
+        assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &json!({ "kind": "key", "at": before }).to_string()).0, 201);
+        assert!(matches!(rx.recv().unwrap(), Capture::Step { guide, .. } if guide == "desktop"));
+        std::thread::sleep(std::time::Duration::from_millis(5));
         sessions.set_paused(false);
+        assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &json!({ "kind": "key", "at": during }).to_string()).0, 202);
         assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &step_json()).0, 201);
         assert!(matches!(rx.recv().unwrap(), Capture::Step { guide, .. } if guide == "desktop"));
         sessions.attach_to(None);
