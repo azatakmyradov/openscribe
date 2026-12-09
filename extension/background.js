@@ -58,9 +58,12 @@ function enqueue(rec, job) {
   return queue;
 }
 
-async function frontmost(rec, windowId, url) {
+const historyAt = new Map();
+
+async function frontmost(rec, windowId, url, at = 0) {
   const tab = await chrome.tabs.get(rec.tabId).catch(() => null);
-  return !!tab?.active && tab.windowId === windowId && (!url || tab.url === url);
+  const samePage = !url || tab?.url === url || (historyAt.get(rec.tabId) || 0) >= at;
+  return !!tab?.active && tab.windowId === windowId && samePage;
 }
 
 const pageMasks = async (tabId) => {
@@ -73,7 +76,7 @@ const fieldKey = (t = {}) => (t.label || t.name || t.placeholder ? [t.tag, t.lab
 async function screenshot(rec, windowId, at, url) {
   const wait = lastShot + SHOT_GAP_MS - Date.now();
   if (wait > 0) await sleep(wait);
-  if (Date.now() - at > STALE_MS || !(await frontmost(rec, windowId, url))) return null;
+  if (Date.now() - at > STALE_MS || !(await frontmost(rec, windowId, url, at))) return null;
   const before = await pageMasks(rec.tabId);
   if (!before?.masks) return null;
   lastShot = Date.now();
@@ -81,7 +84,7 @@ async function screenshot(rec, windowId, at, url) {
     const shot = await chrome.tabs.captureVisibleTab(windowId, { format: 'jpeg', quality: 88 });
     const end = Date.now();
     const after = await pageMasks(rec.tabId);
-    if (!after?.masks || !(await frontmost(rec, windowId, url))) return null;
+    if (!after?.masks || !(await frontmost(rec, windowId, url, at))) return null;
     const masks = [...new Map([...before.masks, ...after.masks].map((m) => [JSON.stringify(m), m])).values()];
     return { data: shot, start: lastShot, end, masks, viewport: after.viewport };
   } catch (e) {
@@ -94,43 +97,50 @@ async function inject(tabId) {
   await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['content.js'] });
 }
 
-async function pendingEdits(tabId, skipFrame) {
+async function pendingEdits(tabId, skipFrame, before) {
   const frames = ((await chrome.webNavigation.getAllFrames({ tabId }).catch(() => null)) || [{ frameId: 0 }]).filter((f) => f.frameId !== skipFrame);
-  const replies = await Promise.all(frames.map(({ frameId }) => chrome.tabs.sendMessage(tabId, { type: 'flush' }, { frameId }).catch(() => null)));
+  const replies = await Promise.all(frames.map(({ frameId }) => chrome.tabs.sendMessage(tabId, { type: 'flush', before }, { frameId }).catch(() => null)));
   return replies.flatMap((r) => r?.events || []);
 }
 
 async function claimEdits(rec, event, windowId, frameId) {
-  const frames = (await chrome.webNavigation.getAllFrames({ tabId: rec.tabId }).catch(() => null)) || [];
-  if (frames.length < 2) return 0;
   const clickAt = event.at || Date.now();
-  const wait = clickAt + CROSS_FRAME_MS - Date.now();
-  if (wait > 0) await sleep(wait);
+  const frames = (await chrome.webNavigation.getAllFrames({ tabId: rec.tabId }).catch(() => null)) || [];
   const edits = [];
+  if (frames.length > 1) {
+    const wait = clickAt + CROSS_FRAME_MS - Date.now();
+    if (wait > 0) await sleep(wait);
+    for (const edit of await pendingEdits(rec.tabId, frameId, clickAt)) edits.push([edit, undefined]);
+  }
   for (const item of [...held]) {
     const editAt = item.event.since ?? item.event.at ?? 0;
     if (item.frameId === frameId || editAt > clickAt) continue;
     held.delete(item);
     edits.push([item.event, item.frameId]);
   }
-  for (const edit of await pendingEdits(rec.tabId, frameId)) edits.push([edit, undefined]);
+  let tainted = false;
   for (const [edit, from] of edits) {
     try {
-      await sendStep(rec, edit, windowId, from);
+      const saved = await sendStep(rec, edit, windowId, from, { noShot: true });
+      tainted ||= !!saved?.taint;
     } catch (e) {
       await failed(rec, e);
     }
   }
-  return edits.length;
+  return { count: edits.length, tainted };
 }
 
-async function sendStep(rec, event, windowId, frameId) {
+async function sendStep(rec, event, windowId, frameId, { noShot = false } = {}) {
   const { at = Date.now(), ...step } = event;
-  const shot = await screenshot(rec, windowId, at, step.url);
-  if (event.kind === 'click' && (await claimEdits(rec, event, windowId, frameId)) && shot) {
-    const later = await pageMasks(rec.tabId);
-    const seen = new Set(shot.masks.map((m) => JSON.stringify(m)));
-    for (const m of later?.masks || []) if (!seen.has(JSON.stringify(m))) shot.masks.push(m);
+  let shot = noShot ? null : await screenshot(rec, windowId, at, step.url);
+  if (event.kind === 'click') {
+    const claimed = await claimEdits(rec, event, windowId, frameId);
+    if (claimed.tainted) shot = null;
+    else if (claimed.count && shot) {
+      const later = await pageMasks(rec.tabId);
+      const seen = new Set(shot.masks.map((m) => JSON.stringify(m)));
+      for (const m of later?.masks || []) if (!seen.has(JSON.stringify(m))) shot.masks.push(m);
+    }
   }
   const body = { ...step, at, screenshot: shot?.data, shot_start: shot?.start, shot_end: shot?.end, masks: shot ? shot.masks : [] };
   if (shot && step.viewport && (step.viewport.w !== shot.viewport.w || step.viewport.h !== shot.viewport.h)) {
@@ -142,6 +152,7 @@ async function sendStep(rec, event, windowId, frameId) {
   const keys = saved.taint ? [...(step.fields || []), fieldKey(step.target)].filter(Boolean) : [];
   if (keys.length) await update(rec.guideId, (r) => ({ ...r, tainted: [...new Set([...(r.tainted || []), ...keys])] }));
   if (!saved.paused) await update(rec.guideId, (r) => ({ ...r, steps: r.steps + 1 }));
+  return saved;
 }
 
 async function start(tabId) {
@@ -217,6 +228,10 @@ chrome.tabs.onUpdated.addListener(async (tabId, info) => {
     const now = await chrome.tabs.get(tabId).catch(() => null);
     if (ok && now?.status === 'complete' && now.url === before?.url) await setInjected(rec.guideId, true);
   }
+});
+
+chrome.webNavigation.onHistoryStateUpdated.addListener(({ tabId, frameId }) => {
+  if (frameId === 0) historyAt.set(tabId, Date.now());
 });
 
 chrome.webNavigation.onCompleted.addListener(async ({ tabId, frameId }) => {

@@ -202,14 +202,19 @@
   let sending = Promise.resolve();
 
   function sendEdit(el) {
-    sending = post(pendingEdit(el));
-    return sending;
+    const event = pendingEdit(el);
+    if (!event) return sending;
+    const posted = post(event);
+    sending = sending.then(() => posted);
+    return posted;
   }
 
-  function pendingHere() {
+  function pendingHere(before) {
     const active = deepActive();
     if (!active || active.tagName === 'IFRAME' || active.tagName === 'FRAME') return null;
-    return firstEdit.has(editHost(active) || active) ? pendingEdit(active) : null;
+    const started = firstEdit.get(editHost(active) || active);
+    if (started === undefined || (before && started > before)) return null;
+    return pendingEdit(active);
   }
 
   function onPointerDown(e) {
@@ -298,7 +303,7 @@
     }
     if (msg?.type === 'flush') {
       sending.then(() => {
-        const event = pendingHere();
+        const event = pendingHere(msg.before);
         reply({ events: event ? [event] : [] });
       });
       return true;

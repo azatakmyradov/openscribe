@@ -72,7 +72,7 @@ try {
   await sleep(700);
   await app.click('button[type=submit]', { delay: 120 });
   await sleep(1500);
-  await app.click('#settings', { delay: 120 });
+  await app.click('#settings');
   await sleep(700);
   await app.locator('#vault input[name=coupon]').fill('SAVE20');
   await sleep(300);
@@ -103,9 +103,12 @@ try {
     'Type "SAVE20" into **Coupon**',
   ]);
   assert.ok(!JSON.stringify(g).includes('hunter2'), 'the password never reaches the app');
-  assert.ok(g.steps.every((s) => s.image), 'every step has a screenshot');
-  assert.deepEqual(g.steps.slice(0, 7).map((s) => s.redactions.length), [4, 4, 4, 4, 5, 5, 5], 'card fields in frames and a shadow root, the opaque frame and (once filled) the password field are masked');
-  assert.ok(g.steps.every((s) => s.redactions.length >= 4), 'the frames stay masked after the form is submitted');
+  const claimed = g.steps[6];
+  const shots = g.steps.filter((s) => s !== claimed);
+  assert.ok(shots.every((s) => s.image), 'every step has a screenshot');
+  assert.ok(!claimed.image, 'an edit claimed by a click in another frame is posted without a later, misleading screenshot');
+  assert.deepEqual(g.steps.slice(0, 6).map((s) => s.redactions.length), [4, 4, 4, 4, 5, 5], 'card fields in frames and a shadow root, the opaque frame and (once filled) the password field are masked');
+  assert.ok(shots.every((s) => s.redactions.length >= 4), 'the frames stay masked after the form is submitted');
   assert.ok(!/4111|5555|3782/.test(JSON.stringify(g)), 'card numbers never reach the app');
   assert.ok(g.steps[7].image && !g.steps[7].click, 'a click inside a frame keeps its screenshot without a guessed position');
   assert.ok(g.steps[9].image, 'a click that changes the address in place keeps its screenshot');
@@ -123,7 +126,7 @@ try {
     { b64: readFileSync(join(data, 'media', last.image)).toString('base64'), boxes: last.redactions },
   );
   assert.ok(pixels.every(([r, gr, b]) => r < 120 && gr < 120 && b < 130), `every mask is covered in the stored pixels: ${JSON.stringify(pixels)}`);
-  for (const s of g.steps) assert.ok(existsSync(join(data, 'media', s.image)), `${s.image} saved`);
+  for (const s of shots) assert.ok(existsSync(join(data, 'media', s.image)), `${s.image} saved`);
   console.log(`media: ${g.steps.map((s) => s.image).join(' ')}`);
   console.log('e2e: ok');
 } finally {
