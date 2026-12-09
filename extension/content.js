@@ -38,7 +38,16 @@
     const type = (el.getAttribute('type') || '').toLowerCase();
     if (type === 'password') return true;
     if (SENSITIVE_AUTOCOMPLETE.test(el.getAttribute('autocomplete') || '')) return true;
-    return SENSITIVE_NAME.test(`${el.name || ''} ${el.id || ''}`);
+    return SENSITIVE_NAME.test(`${el.name || ''} ${el.id || ''} ${labelText(el)} ${el.getAttribute('placeholder') || ''}`);
+  }
+
+  const EDITABLE = '[contenteditable]:not([contenteditable=false]),input,textarea,select';
+
+  function readableText(el) {
+    if (!el.querySelector?.(EDITABLE)) return el.innerText || el.value || '';
+    const copy = el.cloneNode(true);
+    copy.querySelectorAll(EDITABLE).forEach((c) => c.remove());
+    return copy.textContent;
   }
 
   function target(el) {
@@ -49,7 +58,7 @@
       role: el.getAttribute('role') || '',
       type: (el.getAttribute('type') || '').toLowerCase(),
       label: clean(labelText(el)),
-      text: isField || el.isContentEditable ? '' : clean(el.innerText || el.value || ''),
+      text: isField || el.isContentEditable ? '' : clean(readableText(el)),
       placeholder: clean(el.getAttribute('placeholder')),
       name: clean(el.getAttribute('name')),
       title: clean(el.getAttribute('title')),
@@ -106,7 +115,10 @@
       } catch {
         inner = null;
       }
-      if (inner && !scaled) masks(tainted, inner, at.left + frame.clientLeft, at.top + frame.clientTop, out);
+      const style = getComputedStyle(frame);
+      const padX = frame.clientLeft + (parseFloat(style.paddingLeft) || 0);
+      const padY = frame.clientTop + (parseFloat(style.paddingTop) || 0);
+      if (inner && !scaled) masks(tainted, inner, at.left + padX, at.top + padY, out);
       else out.push({ x: at.left, y: at.top, w: at.width, h: at.height });
     }
     return out;

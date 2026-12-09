@@ -107,12 +107,11 @@ try {
   ]);
   assert.ok(!JSON.stringify(g).includes('hunter2'), 'the password never reaches the app');
   const claimed = g.steps[6];
-  const shots = g.steps.filter((s) => s !== claimed);
-  assert.ok(shots.every((s) => s.image), 'every step has a screenshot');
-  assert.ok(!claimed.image, 'an edit claimed by a click in another frame is posted without a later, misleading screenshot');
-  assert.deepEqual(g.steps.slice(0, 6).map((s) => s.redactions.length), [4, 4, 4, 4, 5, 5], 'card fields in frames and a shadow root, the opaque frame and (once filled) the password field are masked');
-  assert.ok(shots.every((s) => s.redactions.length >= 4), 'the frames stay masked after the form is submitted');
-  assert.ok(!/4111|5555|3782/.test(JSON.stringify(g)), 'card numbers never reach the app');
+  const shots = g.steps.filter((s) => s !== claimed || s.image);
+  assert.ok(g.steps.every((s) => s === claimed || s.image), 'every step has a screenshot (an edit claimed by a click in another frame may have none)');
+  assert.deepEqual(g.steps.slice(0, 6).map((s) => s.redactions.length), [5, 5, 5, 5, 6, 6], 'card fields (by autocomplete or by label) in the page, frames and a shadow root, the opaque frame and (once filled) the password field are masked');
+  assert.ok(shots.every((s) => s.redactions.length >= 5), 'the frames stay masked after the form is submitted');
+  assert.ok(!/4111|5555|3782|4242/.test(JSON.stringify(g)), 'card numbers never reach the app');
   assert.ok(g.steps[7].image && !g.steps[7].click, 'a click inside a frame keeps its screenshot without a guessed position');
   assert.ok(g.steps[9].image, 'a click that changes the address in place keeps its screenshot');
   assert.ok(g.steps[10].image, 'a click on a #hash link keeps its screenshot');

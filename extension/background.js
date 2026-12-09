@@ -255,7 +255,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       case 'event': {
         const rec = await recording();
         if (!rec || sender.tab?.id !== rec.tabId) return { ok: false };
-        msg.event.doc = await topDocument(sender.tab.id);
+        msg.event.doc = (sender.frameId === 0 && sender.documentId) || (await topDocument(sender.tab.id));
         if (msg.event.kind === 'input') {
           const item = { event: msg.event, frameId: sender.frameId };
           held.add(item);
