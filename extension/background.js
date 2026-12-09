@@ -58,11 +58,11 @@ function enqueue(rec, job) {
   return queue;
 }
 
-const historyAt = new Map();
+const topDocument = async (tabId) => (await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null))?.documentId;
 
-async function frontmost(rec, windowId, url, at = 0) {
+async function frontmost(rec, windowId, url, doc) {
   const tab = await chrome.tabs.get(rec.tabId).catch(() => null);
-  const samePage = !url || tab?.url === url || (historyAt.get(rec.tabId) || 0) >= at;
+  const samePage = doc ? (await topDocument(rec.tabId)) === doc : !url || tab?.url === url;
   return !!tab?.active && tab.windowId === windowId && samePage;
 }
 
@@ -73,10 +73,10 @@ const pageMasks = async (tabId) => {
 
 const fieldKey = (t = {}) => (t.label || t.name || t.placeholder ? [t.tag, t.label, t.name, t.placeholder].join('\u001f') : null);
 
-async function screenshot(rec, windowId, at, url) {
+async function screenshot(rec, windowId, at, url, doc) {
   const wait = lastShot + SHOT_GAP_MS - Date.now();
   if (wait > 0) await sleep(wait);
-  if (Date.now() - at > STALE_MS || !(await frontmost(rec, windowId, url, at))) return null;
+  if (Date.now() - at > STALE_MS || !(await frontmost(rec, windowId, url, doc))) return null;
   const before = await pageMasks(rec.tabId);
   if (!before?.masks) return null;
   lastShot = Date.now();
@@ -84,7 +84,7 @@ async function screenshot(rec, windowId, at, url) {
     const shot = await chrome.tabs.captureVisibleTab(windowId, { format: 'jpeg', quality: 88 });
     const end = Date.now();
     const after = await pageMasks(rec.tabId);
-    if (!after?.masks || !(await frontmost(rec, windowId, url, at))) return null;
+    if (!after?.masks || !(await frontmost(rec, windowId, url, doc))) return null;
     const masks = [...new Map([...before.masks, ...after.masks].map((m) => [JSON.stringify(m), m])).values()];
     return { data: shot, start: lastShot, end, masks, viewport: after.viewport };
   } catch (e) {
@@ -124,6 +124,7 @@ async function claimEdits(rec, event, windowId, frameId) {
       const saved = await sendStep(rec, edit, windowId, from, { noShot: true });
       tainted ||= !!saved?.taint;
     } catch (e) {
+      tainted = true;
       await failed(rec, e);
     }
   }
@@ -131,8 +132,8 @@ async function claimEdits(rec, event, windowId, frameId) {
 }
 
 async function sendStep(rec, event, windowId, frameId, { noShot = false } = {}) {
-  const { at = Date.now(), ...step } = event;
-  let shot = noShot ? null : await screenshot(rec, windowId, at, step.url);
+  const { at = Date.now(), doc, ...step } = event;
+  let shot = noShot ? null : await screenshot(rec, windowId, at, step.url, doc);
   if (event.kind === 'click') {
     const claimed = await claimEdits(rec, event, windowId, frameId);
     if (claimed.tainted) shot = null;
@@ -169,7 +170,8 @@ async function start(tabId) {
   held.clear();
   const rec = { guideId: guide_id, tabId: tab.id, windowId: tab.windowId, steps: 0, failed: 0, injected: true, tainted };
   await setRecording(rec);
-  enqueue(rec, () => sendStep(rec, { kind: 'navigate', url: tab.url, page_title: tab.title }, tab.windowId));
+  const doc = await topDocument(tab.id);
+  enqueue(rec, () => sendStep(rec, { kind: 'navigate', url: tab.url, page_title: tab.title, doc }, tab.windowId));
   await chrome.alarms.create('cover', { periodInMinutes: 0.5 });
   return rec;
 }
@@ -230,10 +232,6 @@ chrome.tabs.onUpdated.addListener(async (tabId, info) => {
   }
 });
 
-chrome.webNavigation.onHistoryStateUpdated.addListener(({ tabId, frameId }) => {
-  if (frameId === 0) historyAt.set(tabId, Date.now());
-});
-
 chrome.webNavigation.onCompleted.addListener(async ({ tabId, frameId }) => {
   const rec = await recording();
   if (!rec || rec.tabId !== tabId || frameId === 0) return;
@@ -257,6 +255,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       case 'event': {
         const rec = await recording();
         if (!rec || sender.tab?.id !== rec.tabId) return { ok: false };
+        msg.event.doc = await topDocument(sender.tab.id);
         if (msg.event.kind === 'input') {
           const item = { event: msg.event, frameId: sender.frameId };
           held.add(item);

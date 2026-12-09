@@ -223,7 +223,7 @@
     const el = start.closest?.(INTERACTIVE) || start;
     if (!(el instanceof Element)) return;
     const active = deepActive();
-    if (active && active !== el && !el.contains(active) && !active.contains(el) && firstEdit.has(editHost(active) || active)) sendEdit(active);
+    if (active && active !== start && !active.contains(start) && firstEdit.has(editHost(active) || active)) sendEdit(active);
     if (recordedOnChange(el)) return;
     const toggle = el.tagName === 'INPUT' && /^(checkbox|radio)$/.test(el.type);
     const role = el.getAttribute('role');
