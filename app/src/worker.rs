@@ -1,7 +1,3 @@
-//! Everything that touches the disk or the network runs here, off the UI thread: the library
-//! store, exports, screenshot imports and the capture server. The UI sends `Cmd`s and reads
-//! `Msg`s back in `poll`.
-
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -48,7 +44,6 @@ pub struct Ready {
     pub theme: String,
 }
 
-/// Shared between the worker (and the capture server's thread) and the UI.
 #[derive(Clone)]
 pub struct Inbox {
     msgs: Arc<Mutex<Vec<Msg>>>,
@@ -96,7 +91,6 @@ pub fn start(data: PathBuf, inbox: Inbox) -> Sender<Cmd> {
     tx
 }
 
-/// Opens the store and reads the library, for the worker and for headless snapshots.
 pub fn open(data: &Path) -> Result<(Store, Ready), String> {
     let store = Store::open(data)?;
     let lib = store.load()?;
@@ -165,7 +159,6 @@ fn run(data: PathBuf, inbox: Inbox, rx: Receiver<Cmd>) {
     }
 }
 
-/// Screenshots from disk become steps, in file-name order.
 pub fn import(media: &Path, files: &[PathBuf]) -> (Vec<Step>, usize) {
     let mut files: Vec<&PathBuf> = files.iter().collect();
     files.sort();

@@ -1,14 +1,9 @@
-//! Standard operating procedures: templates, the approval workflow and revision history.
-
 use crate::model::{Id, Revision, Section, Sop, SopStatus, new_id, now};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Template {
-    /// Purpose, scope, roles, procedure, references: the usual ISO-style layout.
     Standard,
-    /// A short checklist-style SOP for one task.
     Quick,
-    /// Onboarding a new hire or customer.
     Onboarding,
 }
 
@@ -96,7 +91,6 @@ fn parse_version(v: &str) -> (u32, u32) {
     (parts.next().unwrap_or(0), parts.next().unwrap_or(0))
 }
 
-/// Sections can be added as headed text; the procedure section is kept unique.
 pub fn add_text_section(sop: &mut Sop, title: &str) -> Id {
     let s = Section::text(title, "");
     let id = s.id.clone();

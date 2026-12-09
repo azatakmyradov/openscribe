@@ -1,11 +1,3 @@
-// End-to-end capture: loads the extension into Chromium, pairs it with a running OpenScribe
-// (whose library is in OPENSCRIBE_DATA), records a workflow on the demo site with real input,
-// stops, and checks the guide OpenScribe saved.
-//
-//   OPENSCRIBE_DATA=/tmp/os-e2e ./target/debug/openscribe &   # the app, from the repo root
-//   OPENSCRIBE_DATA=/tmp/os-e2e npm run e2e                    # from e2e/
-//
-// CHROMIUM=/path/to/chrome picks the browser; otherwise Playwright's own Chromium.
 import { createServer } from 'node:http';
 import { readFileSync, mkdtempSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -48,7 +40,6 @@ try {
   const app = await ctx.newPage();
   await app.goto(siteUrl);
 
-  // The popup page talks to the recorder as the toolbar popup would.
   const popup = await ctx.newPage();
   await popup.goto(`chrome-extension://${extId}/popup.html`);
   const tell = (msg) => popup.evaluate((m) => chrome.runtime.sendMessage(m), msg);

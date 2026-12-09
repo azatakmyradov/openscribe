@@ -1,8 +1,5 @@
-//! Pieces every screen uses: type styles, the page frame, empty states, thumbnails, rich step
-//! text and the notice toast.
-
 use openscribe_core::describe;
-use openscribe_core::model::{FeedbackKind, SopStatus};
+use openscribe_core::model::{FeedbackKind, MediaName, SopStatus};
 use rune::{Align, Color, El, Icon, ScrollSpec, Span, SurfaceFit, TextStyle, Tx, col, el, icon, rich, row, text};
 use rune_kit::{ScrollBar, Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Toast, ToastRegion};
 
@@ -47,7 +44,6 @@ impl Ui<'_> {
 
 pub const CONTENT_W: f32 = 760.0;
 
-/// A scrolling page with a centred column: header (title, subtitle, actions) then the body.
 pub fn page(ui: &Ui, key: &str, title: El, subtitle: Option<El>, actions: Option<El>, body: El) -> El {
     let mut head_text = col().gap(6.0).w_full().shrink().child(title);
     if let Some(sub) = subtitle {
@@ -103,7 +99,6 @@ pub fn ico(ui: &Ui, i: &'static Icon, size: f32, c: Color) -> El {
     icon(i, size).color(c)
 }
 
-/// A rounded square with an icon in it, tinted.
 pub fn icon_tile(ui: &Ui, i: &'static Icon, tint: Color, size: f32) -> El {
     row().size(size, size).radius(size * 0.28).center().fill(tint.alpha(if ui.dark { 0.2 } else { 0.12 })).child(icon(i, size * 0.5).color(tint))
 }
@@ -127,7 +122,6 @@ pub fn empty(ui: &Ui, i: &'static Icon, heading: &str, body: &str, action: Optio
     c
 }
 
-/// A step's instruction with its `**bold**` runs drawn bold.
 pub fn step_text(ui: &Ui, t: &str, style: TextStyle, color: Color) -> El {
     let mut content = String::new();
     let mut spans = Vec::new();
@@ -144,8 +138,7 @@ pub fn step_text(ui: &Ui, t: &str, style: TextStyle, color: Color) -> El {
     rich(content, spans).font(style).color(color).wrap()
 }
 
-/// A screenshot cropped to fill a box; a soft placeholder until it decodes or when there is none.
-pub fn thumb(ui: &Ui, image: Option<&str>, w: f32, h: f32) -> El {
+pub fn thumb(ui: &Ui, image: Option<&MediaName>, w: f32, h: f32) -> El {
     let frame = el().size(w, h).radius(ui.k.radius.md).clip_rounded(ui.k.radius.md).fill(ui.k.c.layer_02).border(1.0, ui.line());
     match image.and_then(|name| ui.s.pixels(name)) {
         Some((px, _)) => frame.child(el().w_full().h_full().pixels_fit(&px, SurfaceFit::Fill)),
@@ -191,7 +184,6 @@ pub fn ghost(ui: &Ui, label: &str, i: Option<&'static Icon>, f: impl Fn(&mut App
     b.on_press(f).build(ui.k)
 }
 
-/// The toolbar's right side: back on detail screens, and "Report an issue" everywhere.
 pub fn toolbar_actions(ui: &Ui) -> El {
     let mut r = row().gap(4.0).center_y();
     if matches!(ui.s.screen, Screen::Guide(_) | Screen::Sop(_)) {

@@ -1,7 +1,3 @@
-//! Guides and SOPs out as Markdown (a file plus an images folder) or one self-contained HTML
-//! page. Screenshots leave with their redactions burned in and the click marked, so an export
-//! never carries what the editor hid.
-
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
@@ -10,7 +6,6 @@ use image::{ImageFormat, Rgba, RgbaImage};
 
 use crate::describe::plain;
 use crate::model::{Guide, Library, SectionBody, Sop, Step, StepKind, date};
-use crate::store::is_media_name;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -33,7 +28,7 @@ const ACCENT: Rgba<u8> = Rgba([79, 70, 229, 255]);
 /// The screenshot as it should leave the app: redactions pixelated past reading, the clicked
 /// element outlined and the click ringed.
 pub fn render_step_image(media: &Path, step: &Step) -> Result<Option<Vec<u8>>> {
-    let Some(name) = step.image.as_deref().filter(|n| is_media_name(n)) else { return Ok(None) };
+    let Some(name) = step.image.as_deref() else { return Ok(None) };
     let bytes = std::fs::read(media.join(name)).map_err(|e| format!("{name}: {e}"))?;
     let mut img = image::load_from_memory(&bytes).map_err(|e| format!("{name}: {e}"))?.to_rgba8();
     for r in &step.redactions {
@@ -253,7 +248,6 @@ fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-/// `**bold**` and `_italic_` inside escaped text.
 fn inline(s: &str) -> String {
     let mut out = String::new();
     for (i, part) in esc(s).split("**").enumerate() {
@@ -263,7 +257,6 @@ fn inline(s: &str) -> String {
     if t.len() > 2 && t.starts_with('_') && t.ends_with('_') { format!("<em>{}</em>", &t[1..t.len() - 1]) } else { out }
 }
 
-/// Paragraphs and `-` lists: the Markdown people type into SOP sections.
 fn text_html(t: &str) -> String {
     let mut html = String::new();
     let mut list = false;
@@ -459,17 +452,11 @@ mod tests {
         let out = render_step_image(dir.path(), &g.steps[0]).unwrap().unwrap();
         let img = image::load_from_memory(&out).unwrap().to_rgba8();
         let original = image::load_from_memory(&png(200, 100)).unwrap().to_rgba8();
-        // Inside one 12px cell of the redaction every pixel is the same; the original varied.
         assert_eq!(img.get_pixel(0, 0), img.get_pixel(11, 11));
         assert_ne!(original.get_pixel(0, 0), original.get_pixel(11, 11));
-        // Outside it, untouched pixels survive.
         assert_eq!(img.get_pixel(199, 99), original.get_pixel(199, 99));
-        // The click ring is drawn in the accent.
         assert_ne!(img.get_pixel(100, 50), original.get_pixel(100, 50));
         assert_eq!(render_step_image(dir.path(), &g.steps[1]).unwrap(), None);
-        let mut evil = g.steps[0].clone();
-        evil.image = Some("../../secret.png".into());
-        assert_eq!(render_step_image(dir.path(), &evil).unwrap(), None);
     }
 
     #[test]

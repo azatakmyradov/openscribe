@@ -1,6 +1,3 @@
-// Runs in the page being recorded. It watches clicks, typing and selections, and tells the
-// extension what happened and on what element. It never reads what is typed into password,
-// card or one-time-code fields.
 (() => {
   if (window.__openscribeCapture) return;
   window.__openscribeCapture = true;
@@ -29,7 +26,6 @@
     return '';
   }
 
-  // A label's words without the controls inside it (a select's options, say).
   function ownText(label) {
     const copy = label.cloneNode(true);
     copy.querySelectorAll('select,input,textarea,button,option').forEach((c) => c.remove());
@@ -84,6 +80,7 @@
 
   const isTextField = (el) =>
     (el.tagName === 'INPUT' && TEXTUAL.test((el.getAttribute('type') || 'text').toLowerCase())) || el.tagName === 'TEXTAREA' || el.isContentEditable;
+  const recordedOnChange = (el) => isTextField(el) || el.tagName === 'SELECT';
 
   document.addEventListener(
     'pointerdown',
@@ -91,8 +88,7 @@
       if (!e.isTrusted || e.button !== 0) return;
       const el = e.target.closest?.(INTERACTIVE) || e.target;
       if (!(el instanceof Element)) return;
-      // Typing into a field is recorded when the value changes; a click into it isn't a step.
-      if (isTextField(el) || el.tagName === 'SELECT') return;
+      if (recordedOnChange(el)) return;
       const toggle = el.tagName === 'INPUT' && /^(checkbox|radio)$/.test(el.type);
       const role = el.getAttribute('role');
       const extra = { point: { x: e.clientX, y: e.clientY } };

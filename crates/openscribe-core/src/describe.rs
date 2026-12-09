@@ -1,9 +1,5 @@
-//! Turns what the browser extension saw into a step's instruction, the way a person would
-//! write it: "Click **Save**", "Type \"Q3 report\" into **Title**".
-
 use serde::Deserialize;
 
-/// What the extension knows about the element an event landed on.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct Target {
@@ -58,7 +54,6 @@ fn tidy(s: &str) -> String {
 }
 
 impl Target {
-    /// The name a person would use for the element.
     pub fn name(&self) -> Option<String> {
         [&self.label, &self.text, &self.alt, &self.title, &self.placeholder, &self.name]
             .into_iter()
@@ -123,7 +118,6 @@ pub fn describe(e: &Event) -> String {
     }
 }
 
-/// A title for a guide recorded on this page.
 pub fn guide_title(page_title: &str, url: &str) -> String {
     let title = tidy(page_title);
     match (title.is_empty(), host(url).is_empty()) {

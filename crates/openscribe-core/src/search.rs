@@ -1,6 +1,3 @@
-//! Library search: every word of the query has to appear somewhere in a document; hits in the
-//! title rank above hits in the body.
-
 use crate::model::{Guide, SectionBody, Sop};
 
 fn words(q: &str) -> Vec<String> {

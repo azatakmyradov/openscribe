@@ -1,6 +1,3 @@
-//! The app's state and every change to it. Views read it; handlers call the methods here, which
-//! keep the library and the store in step.
-
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -9,7 +6,7 @@ use std::sync::mpsc::Sender;
 use openscribe_core::capture::Capture;
 use openscribe_core::export::Format;
 use openscribe_core::feedback;
-use openscribe_core::model::{FeedbackKind, Guide, Id, Library, Rect, Section, SectionBody, Sop, SopStatus, Step, StepKind, now};
+use openscribe_core::model::{FeedbackKind, Guide, Id, Library, MediaName, Rect, Section, SectionBody, Sop, SopStatus, Step, StepKind, now};
 use openscribe_core::sop::{self, Template};
 use rune::{Image, ImageCache, Pixels, TextEdit};
 use rune_kit::shell::PaneState;
@@ -48,7 +45,6 @@ pub enum Meta {
     Department,
 }
 
-/// The one piece of text being edited in place.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Field {
     GuideTitle,
@@ -61,7 +57,6 @@ pub enum Field {
 }
 
 pub struct Editing {
-    /// The guide or SOP the field belongs to.
     pub owner: Id,
     pub field: Field,
     pub edit: TextEdit,
@@ -136,8 +131,7 @@ pub struct App {
     pub modal: Option<Modal>,
     pub menu: Option<String>,
     pub notice: Option<Notice>,
-    /// The step whose screenshot takes redaction drags.
-    pub redact: Option<Id>,
+    pub redacting_step: Option<Id>,
     pub drawing: Option<(Id, Rect)>,
     pub sidebar: PaneState,
     pub theme: ThemePref,
@@ -171,7 +165,7 @@ pub fn init() -> App {
         modal: None,
         menu: None,
         notice: None,
-        redact: None,
+        redacting_step: None,
         drawing: None,
         sidebar: PaneState::new(248.0).range(200.0, 360.0),
         theme: ThemePref::System,
@@ -200,8 +194,7 @@ impl App {
         }
     }
 
-    /// A screenshot's pixels, decoding it the first time it's asked for.
-    pub fn pixels(&self, name: &str) -> Option<(Pixels, Option<[u32; 2]>)> {
+    pub fn pixels(&self, name: &MediaName) -> Option<(Pixels, Option<[u32; 2]>)> {
         let cache = self.cache.as_ref()?;
         let mut images = self.images.borrow_mut();
         let img = images.entry(name.to_string()).or_insert_with(|| cache.file_scaled(self.media.join(name), 1280.0, 1.0));
@@ -224,15 +217,13 @@ impl App {
         self.loaded = true;
     }
 
-    // Navigation
-
     pub fn go(&mut self, screen: Screen) {
         if self.screen == screen {
             return;
         }
         self.commit_edit();
         self.menu = None;
-        self.redact = None;
+        self.redacting_step = None;
         let from = std::mem::replace(&mut self.screen, screen);
         self.history.push(from);
         if self.history.len() > 50 {
@@ -243,7 +234,7 @@ impl App {
     pub fn back(&mut self) {
         self.commit_edit();
         self.menu = None;
-        self.redact = None;
+        self.redacting_step = None;
         while let Some(prev) = self.history.pop() {
             let exists = match &prev {
                 Screen::Guide(id) => self.lib.guide(id).is_some(),
@@ -270,10 +261,7 @@ impl App {
         self.notice = Some(Notice { title: title.into(), detail: Some(detail.into()), path: None, error: true, until: self.clock + NOTICE_SECS * 2.0 });
     }
 
-    // Guides
-
-    /// Changes a guide and saves it.
-    pub fn with_guide(&mut self, id: &str, f: impl FnOnce(&mut Guide)) {
+    pub fn update_guide(&mut self, id: &str, f: impl FnOnce(&mut Guide)) {
         if let Some(g) = self.lib.guide_mut(id) {
             f(g);
             g.updated = now();
@@ -289,7 +277,7 @@ impl App {
         self.lib.guides.insert(0, g.clone());
         self.send(Cmd::SaveGuide(g));
         self.go(Screen::Guide(id));
-        self.edit(Field::GuideTitle);
+        self.focus_field(Field::GuideTitle);
     }
 
     pub fn duplicate_guide(&mut self, id: &str) {
@@ -344,15 +332,15 @@ impl App {
         };
         let step = Step::new(kind, text);
         let sid = step.id.clone();
-        self.with_guide(guide, |g| {
+        self.update_guide(guide, |g| {
             let at = after.map_or(g.steps.len(), |i| (i + 1).min(g.steps.len()));
             g.steps.insert(at, step);
         });
-        self.edit(Field::Step(sid));
+        self.focus_field(Field::Step(sid));
     }
 
     pub fn move_step(&mut self, guide: &str, index: usize, up: bool) {
-        self.with_guide(guide, |g| {
+        self.update_guide(guide, |g| {
             let to = if up { index.checked_sub(1) } else { Some(index + 1) };
             if let Some(to) = to.filter(|&t| t < g.steps.len()) {
                 g.steps.swap(index, to);
@@ -361,9 +349,9 @@ impl App {
     }
 
     pub fn delete_step(&mut self, guide: &str, step: &str) {
-        self.with_guide(guide, |g| g.steps.retain(|s| s.id != step));
-        if self.redact.as_deref() == Some(step) {
-            self.redact = None;
+        self.update_guide(guide, |g| g.steps.retain(|s| s.id != step));
+        if self.redacting_step.as_deref() == Some(step) {
+            self.redacting_step = None;
         }
     }
 
@@ -371,7 +359,7 @@ impl App {
         if r.is_empty() {
             return;
         }
-        self.with_guide(guide, |g| {
+        self.update_guide(guide, |g| {
             if let Some(s) = g.steps.iter_mut().find(|s| s.id == step) {
                 s.redactions.push(r.clamped());
             }
@@ -379,7 +367,7 @@ impl App {
     }
 
     pub fn clear_redactions(&mut self, guide: &str, step: &str) {
-        self.with_guide(guide, |g| {
+        self.update_guide(guide, |g| {
             if let Some(s) = g.steps.iter_mut().find(|s| s.id == step) {
                 s.redactions.clear();
             }
@@ -393,9 +381,7 @@ impl App {
         }
     }
 
-    // SOPs
-
-    pub fn with_sop(&mut self, id: &str, f: impl FnOnce(&mut Sop)) {
+    pub fn update_sop(&mut self, id: &str, f: impl FnOnce(&mut Sop)) {
         if let Some(s) = self.lib.sop_mut(id) {
             f(s);
             s.updated = now();
@@ -442,33 +428,33 @@ impl App {
     }
 
     pub fn set_sop_status(&mut self, id: &str, status: SopStatus) {
-        self.with_sop(id, |s| sop::set_status(s, status));
+        self.update_sop(id, |s| sop::set_status(s, status));
         self.menu = None;
         self.notify(format!("Marked as {}", status.label().to_lowercase()), None);
     }
 
     pub fn add_section(&mut self, id: &str) {
         let mut new = None;
-        self.with_sop(id, |s| new = Some(sop::add_text_section(s, "New section")));
+        self.update_sop(id, |s| new = Some(sop::add_text_section(s, "New section")));
         if let Some(sec) = new {
-            self.edit(Field::SectionTitle(sec));
+            self.focus_field(Field::SectionTitle(sec));
         }
     }
 
     pub fn delete_section(&mut self, id: &str, section: &str) {
-        self.with_sop(id, |s| s.sections.retain(|x| x.id != section));
+        self.update_sop(id, |s| s.sections.retain(|x| x.id != section));
     }
 
     pub fn add_procedure(&mut self, id: &str) {
-        self.with_sop(id, |s| s.sections.push(Section::procedure(Vec::new())));
+        self.update_sop(id, |s| s.sections.push(Section::procedure(Vec::new())));
     }
 
     pub fn move_section(&mut self, id: &str, index: usize, up: bool) {
-        self.with_sop(id, |s| sop::move_section(s, index, up));
+        self.update_sop(id, |s| sop::move_section(s, index, up));
     }
 
     pub fn set_section_guides(&mut self, id: &str, section: &str, guides: Vec<Id>) {
-        self.with_sop(id, |s| {
+        self.update_sop(id, |s| {
             if let Some(sec) = s.sections.iter_mut().find(|x| x.id == section) {
                 sec.body = SectionBody::Guides(guides);
             }
@@ -482,8 +468,6 @@ impl App {
             self.notify(format!("Exporting {}…", format.label()), None);
         }
     }
-
-    // Feedback
 
     pub fn open_report(&mut self, kind: FeedbackKind) {
         self.commit_edit();
@@ -502,14 +486,14 @@ impl App {
     }
 
     pub fn submit_report(&mut self) {
-        let context = self.screen.name();
-        let diag = feedback::diagnostics(context, self.lib.guides.len(), self.lib.sops.len(), &self.server_summary());
+        let screen = self.screen.name();
+        let diag = feedback::diagnostics(screen, self.lib.guides.len(), self.lib.sops.len(), &self.server_summary());
         let Some(Modal::Report(r)) = &mut self.modal else { return };
         if r.title.text.trim().is_empty() {
             r.tried = true;
             return;
         }
-        let f = feedback::new(r.kind, &r.title.text, &r.body.text, context, r.diagnostics.then_some(diag));
+        let f = feedback::new(r.kind, &r.title.text, &r.body.text, screen, r.diagnostics.then_some(diag));
         self.modal = None;
         self.lib.feedback.insert(0, f.clone());
         self.send(Cmd::SaveFeedback(f));
@@ -533,8 +517,6 @@ impl App {
         self.lib.feedback.retain(|f| f.id != id);
         self.send(Cmd::DeleteFeedback(id.to_string()));
     }
-
-    // In-place editing
 
     fn field_text(&self, owner: &str, field: &Field) -> Option<String> {
         match field {
@@ -562,8 +544,7 @@ impl App {
         }
     }
 
-    /// Starts editing `field` of the guide or SOP on screen, saving any other edit first.
-    pub fn edit(&mut self, field: Field) {
+    pub fn focus_field(&mut self, field: Field) {
         let Some(owner) = self.current_owner() else { return };
         if self.editing.as_ref().is_some_and(|e| e.field == field && e.owner == owner) {
             return;
@@ -591,33 +572,31 @@ impl App {
         let text = edit.text.clone();
         let trimmed = text.trim().to_string();
         match field {
-            Field::GuideTitle => self.with_guide(&owner, |g| g.title = if trimmed.is_empty() { "Untitled guide".into() } else { trimmed }),
-            Field::GuideDescription => self.with_guide(&owner, |g| g.description = trimmed),
-            Field::Step(id) => self.with_guide(&owner, |g| {
+            Field::GuideTitle => self.update_guide(&owner, |g| g.title = if trimmed.is_empty() { "Untitled guide".into() } else { trimmed }),
+            Field::GuideDescription => self.update_guide(&owner, |g| g.description = trimmed),
+            Field::Step(id) => self.update_guide(&owner, |g| {
                 if let Some(s) = g.steps.iter_mut().find(|s| s.id == id) {
                     s.text = trimmed;
                 }
             }),
-            Field::SopTitle => self.with_sop(&owner, |s| s.title = if trimmed.is_empty() { "Untitled SOP".into() } else { trimmed }),
-            Field::SopMeta(m) => self.with_sop(&owner, |s| match m {
+            Field::SopTitle => self.update_sop(&owner, |s| s.title = if trimmed.is_empty() { "Untitled SOP".into() } else { trimmed }),
+            Field::SopMeta(m) => self.update_sop(&owner, |s| match m {
                 Meta::Code => s.code = trimmed,
                 Meta::Owner => s.owner = trimmed,
                 Meta::Department => s.department = trimmed,
             }),
-            Field::SectionTitle(id) => self.with_sop(&owner, |s| {
+            Field::SectionTitle(id) => self.update_sop(&owner, |s| {
                 if let Some(x) = s.sections.iter_mut().find(|x| x.id == id) {
                     x.title = if trimmed.is_empty() { "Untitled section".into() } else { trimmed };
                 }
             }),
-            Field::SectionBody(id) => self.with_sop(&owner, |s| {
+            Field::SectionBody(id) => self.update_sop(&owner, |s| {
                 if let Some(x) = s.sections.iter_mut().find(|x| x.id == id) {
                     x.body = SectionBody::Text(text.trim_end().to_string());
                 }
             }),
         }
     }
-
-    // Settings
 
     pub fn set_theme(&mut self, t: ThemePref) {
         self.theme = t;
@@ -650,8 +629,6 @@ impl App {
         }
     }
 
-    // Background messages
-
     pub fn handle(&mut self, msg: Msg) {
         match msg {
             Msg::Ready(r) => self.apply_ready(*r),
@@ -665,7 +642,7 @@ impl App {
             Msg::Exported(Err(e)) => self.fail("Export failed", e),
             Msg::Imported { guide, steps, failed } => {
                 let n = steps.len();
-                self.with_guide(&guide, |g| g.steps.extend(steps));
+                self.update_guide(&guide, |g| g.steps.extend(steps));
                 match (n, failed) {
                     (0, _) => self.fail("Nothing imported", "Only PNG and JPEG screenshots can be added."),
                     (n, 0) => self.notify(format!("Added {n} step{}", if n == 1 { "" } else { "s" }), None),
@@ -688,10 +665,10 @@ impl App {
                 }
                 self.notify("Recording", Some(format!("Capturing “{title}” from your browser")));
             }
-            Capture::Step { guide, step } => self.with_guide(&guide, |g| g.steps.push(step)),
+            Capture::Step { guide, step } => self.update_guide(&guide, |g| g.steps.push(step)),
             Capture::Finished { guide } => {
                 let mut n = 0;
-                self.with_guide(&guide, |g| {
+                self.update_guide(&guide, |g| {
                     g.recording = false;
                     n = g.action_count();
                 });

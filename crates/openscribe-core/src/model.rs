@@ -5,6 +5,41 @@ use serde::{Deserialize, Serialize};
 
 pub type Id = String;
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct MediaName(String);
+
+impl TryFrom<String> for MediaName {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<MediaName, String> {
+        let valid = name.split_once('.').is_some_and(|(stem, ext)| {
+            stem.len() == 32 && stem.bytes().all(|b| b.is_ascii_hexdigit()) && matches!(ext, "png" | "jpg")
+        });
+        if valid { Ok(MediaName(name)) } else { Err(format!("not a media file name: {name}")) }
+    }
+}
+
+impl From<MediaName> for String {
+    fn from(name: MediaName) -> String {
+        name.0
+    }
+}
+
+impl AsRef<std::path::Path> for MediaName {
+    fn as_ref(&self) -> &std::path::Path {
+        std::path::Path::new(&self.0)
+    }
+}
+
+impl std::ops::Deref for MediaName {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
 pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
@@ -76,7 +111,7 @@ pub struct Step {
     pub kind: StepKind,
     pub text: String,
     /// Content-addressed file name in the media folder.
-    pub image: Option<String>,
+    pub image: Option<MediaName>,
     /// Where the click landed, as fractions of the screenshot.
     pub click: Option<(f32, f32)>,
     /// The clicked element's box, as fractions of the screenshot.
@@ -109,7 +144,6 @@ pub struct Guide {
     pub tags: Vec<String>,
     pub created: i64,
     pub updated: i64,
-    /// True while the browser extension is still adding steps.
     pub recording: bool,
 }
 
@@ -130,8 +164,8 @@ impl Guide {
     pub fn action_count(&self) -> usize {
         self.steps.iter().filter(|s| s.kind == StepKind::Action).count()
     }
-    pub fn cover(&self) -> Option<&str> {
-        self.steps.iter().find_map(|s| s.image.as_deref())
+    pub fn cover(&self) -> Option<&MediaName> {
+        self.steps.iter().find_map(|s| s.image.as_ref())
     }
     pub fn step_number(&self, index: usize) -> Option<usize> {
         let step = self.steps.get(index)?;
@@ -180,7 +214,6 @@ impl SopStatus {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum SectionBody {
     Text(String),
-    /// A procedure: the steps of these guides, in order.
     Guides(Vec<Id>),
 }
 
@@ -275,8 +308,8 @@ pub struct Feedback {
     pub kind: FeedbackKind,
     pub title: String,
     pub body: String,
-    /// What screen the report was filed from, e.g. "Guide editor".
-    pub context: String,
+    #[serde(alias = "context")]
+    pub screen: String,
     pub diagnostics: Option<String>,
     pub resolved: bool,
     pub created: i64,
@@ -302,7 +335,6 @@ impl Library {
     pub fn sop_mut(&mut self, id: &str) -> Option<&mut Sop> {
         self.sops.iter_mut().find(|s| s.id == id)
     }
-    /// SOPs whose procedure includes this guide.
     pub fn sops_using(&self, guide: &str) -> Vec<&Sop> {
         self.sops.iter().filter(|s| s.guide_ids().any(|g| g == guide)).collect()
     }

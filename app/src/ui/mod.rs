@@ -1,5 +1,3 @@
-//! The window: a sidebar, the screen on show, and the overlays above them.
-
 mod common;
 mod edit;
 mod feedback;

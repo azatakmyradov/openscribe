@@ -1,6 +1,3 @@
-// The recorder. It keeps one recording at a time, screenshots the tab when something happens,
-// and sends each step to the OpenScribe app on this computer.
-
 const DEFAULTS = { port: 7457, token: '' };
 // Chrome allows two captureVisibleTab calls a second.
 const SHOT_GAP_MS = 550;

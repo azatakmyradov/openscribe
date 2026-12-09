@@ -1,5 +1,3 @@
-//! The feedback inbox: every report filed in the app, kept locally, one click from a GitHub issue.
-
 use openscribe_core::feedback as fb;
 use openscribe_core::model::{Feedback, FeedbackKind, ago};
 use rune::{El, Tx, col, row, text};
@@ -77,7 +75,7 @@ fn item(ui: &Ui, f: &Feedback) -> El {
     if !f.body.is_empty() {
         c = c.child(text(f.body.clone()).font(ui.k.ty.body).color(ui.k.c.text_muted).wrap().max_lines(4));
     }
-    let meta = format!("From {} · {}{}", f.context, ago(f.created, ui.s.wall), if f.diagnostics.is_some() { " · diagnostics attached" } else { "" });
+    let meta = format!("From {} · {}{}", f.screen, ago(f.created, ui.s.wall), if f.diagnostics.is_some() { " · diagnostics attached" } else { "" });
     c.child(row().w_full().center_y().justify_between().gap(12.0).flex_wrap().child(text(meta).font(ui.k.ty.small).color(ui.k.c.text_faint)).child(actions))
 }
 

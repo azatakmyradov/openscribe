@@ -1,6 +1,3 @@
-//! Named states for headless snapshots (`--scene NAME --snap out.png`). They read the library
-//! in `OPENSCRIBE_DATA` when it's set, and otherwise a small built-in one without screenshots.
-
 use openscribe_core::feedback;
 use openscribe_core::model::{FeedbackKind, Guide, Library, SopStatus, Step, StepKind, now};
 use openscribe_core::sop::{Template, from_template, set_status};
@@ -75,7 +72,7 @@ pub static SCENES: &[Scene] = &[
     ("redact", |s| {
         load(s);
         s.screen = first_guide(s);
-        s.redact = s.lib.guides.first().and_then(|g| g.steps.iter().find(|x| x.image.is_some())).map(|x| x.id.clone());
+        s.redacting_step = s.lib.guides.first().and_then(|g| g.steps.iter().find(|x| x.image.is_some())).map(|x| x.id.clone());
     }),
     ("sops", |s| {
         load(s);

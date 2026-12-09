@@ -1,6 +1,3 @@
-//! The guide editor: the title and description, then each step with its screenshot, where the
-//! click is ringed, the element outlined and redactions blurred.
-
 use openscribe_core::export::Format;
 use openscribe_core::model::{Guide, Rect, Step, StepKind, ago};
 use rune::{Color, Cursor, El, Phase, Tx, col, el, row, text};
@@ -105,7 +102,7 @@ fn title_block(ui: &Ui, g: &Guide) -> El {
         .key("guide-title")
         .cursor(Cursor::Text)
         .help("Click to rename")
-        .on_press(|s: &mut App| s.edit(Field::GuideTitle))
+        .on_press(|s: &mut App| s.focus_field(Field::GuideTitle))
 }
 
 fn description_block(ui: &Ui, g: &Guide) -> El {
@@ -115,7 +112,7 @@ fn description_block(ui: &Ui, g: &Guide) -> El {
         return e;
     }
     let (t, c) = if g.description.trim().is_empty() { ("Add a description".to_string(), ui.k.c.text_faint) } else { (g.description.clone(), ui.k.c.text_muted) };
-    text(t).key("guide-description").font(ui.lead()).color(c).wrap().cursor(Cursor::Text).on_press(|s: &mut App| s.edit(Field::GuideDescription))
+    text(t).key("guide-description").font(ui.lead()).color(c).wrap().cursor(Cursor::Text).on_press(|s: &mut App| s.focus_field(Field::GuideDescription))
 }
 
 fn meta(ui: &Ui, g: &Guide) -> El {
@@ -154,13 +151,12 @@ fn meta(ui: &Ui, g: &Guide) -> El {
     r
 }
 
-/// The screenshot with its overlays, sized to the column.
 fn shot(ui: &Ui, guide: &str, step: &Step) -> Option<El> {
-    let name = step.image.as_deref()?;
+    let name = step.image.as_ref()?;
     let (px, size) = ui.s.pixels(name)?;
     let aspect = size.map_or(10.0 / 16.0, |[w, h]| h as f32 / w.max(1) as f32);
     let (w, h) = (IMG_W, (IMG_W * aspect).round());
-    let redacting = ui.s.redact.as_deref() == Some(step.id.as_str());
+    let redacting = ui.s.redacting_step.as_deref() == Some(step.id.as_str());
     let mut frame = el()
         .key(format!("shot-{}", step.id))
         .size(w, h)
@@ -219,10 +215,10 @@ fn step_controls(ui: &Ui, g: &Guide, i: usize, step: &Step) -> El {
     let mut r = row().gap(2.0).center_y();
     if step.image.is_some() {
         let sid = step.id.clone();
-        let on = ui.s.redact.as_deref() == Some(step.id.as_str());
+        let on = ui.s.redacting_step.as_deref() == Some(step.id.as_str());
         r = r.child(
             IconToggle::new(&theme::REDACT, if on { "Done redacting" } else { "Redact: drag over private details" }, on)
-                .build(ui, move |s: &mut App| s.redact = if s.redact.as_deref() == Some(sid.as_str()) { None } else { Some(sid.clone()) })
+                .build(ui, move |s: &mut App| s.redacting_step = if s.redacting_step.as_deref() == Some(sid.as_str()) { None } else { Some(sid.clone()) })
                 .key(format!("redact-{}", step.id)),
         );
     }
@@ -237,7 +233,6 @@ fn step_controls(ui: &Ui, g: &Guide, i: usize, step: &Step) -> El {
         .child(ghost_icon(ui, &theme::TRASH, "Delete step", move |s: &mut App| s.delete_step(&e, &sid)).key(format!("del-{d}")))
 }
 
-/// A ghost icon button that shows when it's on.
 struct IconToggle {
     icon: &'static rune::Icon,
     label: &'static str,
@@ -273,7 +268,7 @@ fn step_body(ui: &Ui, step: &Step, style: rune::TextStyle, color: Color) -> El {
         .grow(1.0)
         .shrink()
         .cursor(Cursor::Text)
-        .on_press(move |s: &mut App| s.edit(Field::Step(sid.clone())))
+        .on_press(move |s: &mut App| s.focus_field(Field::Step(sid.clone())))
 }
 
 fn step_card(ui: &Ui, g: &Guide, i: usize, step: &Step) -> El {
@@ -286,7 +281,7 @@ fn step_card(ui: &Ui, g: &Guide, i: usize, step: &Step) -> El {
             if let Some(img) = shot(ui, &g.id, step) {
                 content = content.child(img);
             }
-            if ui.s.redact.as_deref() == Some(step.id.as_str()) {
+            if ui.s.redacting_step.as_deref() == Some(step.id.as_str()) {
                 let (gid, sid) = (g.id.clone(), step.id.clone());
                 content = content.child(
                     row()

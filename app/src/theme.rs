@@ -1,5 +1,3 @@
-//! OpenScribe's look: a quiet neutral palette with one indigo accent, and the icon set.
-
 use rune::color::hex;
 use rune::{Color, Icon};
 use rune_kit::{Kit, PaletteSeed};

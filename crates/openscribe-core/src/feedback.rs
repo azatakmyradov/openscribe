@@ -1,15 +1,12 @@
-//! In-app issue and feedback reports: kept in the local inbox, and turned into a prefilled
-//! GitHub issue when the user chooses to send one.
-
 use crate::model::{Feedback, FeedbackKind, new_id, now};
 
-pub fn new(kind: FeedbackKind, title: &str, body: &str, context: &str, diagnostics: Option<String>) -> Feedback {
+pub fn new(kind: FeedbackKind, title: &str, body: &str, screen: &str, diagnostics: Option<String>) -> Feedback {
     Feedback {
         id: new_id(),
         kind,
         title: title.trim().into(),
         body: body.trim().into(),
-        context: context.into(),
+        screen: screen.into(),
         diagnostics,
         resolved: false,
         created: now(),
@@ -27,7 +24,7 @@ pub fn diagnostics(screen: &str, guides: usize, sops: usize, capture: &str) -> S
 }
 
 pub fn markdown(f: &Feedback) -> String {
-    let mut out = format!("**{}** · reported from {}\n\n", f.kind.label(), f.context);
+    let mut out = format!("**{}** · reported from {}\n\n", f.kind.label(), f.screen);
     out.push_str(if f.body.is_empty() { "_No details given._" } else { &f.body });
     if let Some(d) = &f.diagnostics {
         out.push_str("\n\n<details><summary>Diagnostics</summary>\n\n```\n");
@@ -53,7 +50,6 @@ pub fn parse_repo(repo: &str) -> Option<(&str, &str)> {
     (ok(owner) && ok(name)).then_some((owner, name))
 }
 
-/// A `github.com/owner/repo/issues/new` link with the report filled in.
 pub fn github_issue_url(repo: &str, f: &Feedback) -> Option<String> {
     let (owner, name) = parse_repo(repo)?;
     let title = format!("[{}] {}", f.kind.label(), f.title);
@@ -80,6 +76,12 @@ fn encode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_reports_saved_with_context() {
+        let old = r#"{"id":"a","kind":"bug","title":"t","body":"","context":"Home","diagnostics":null,"resolved":false,"created":0}"#;
+        assert_eq!(serde_json::from_str::<Feedback>(old).unwrap().screen, "Home");
+    }
 
     #[test]
     fn issue_links() {

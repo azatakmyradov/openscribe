@@ -1,14 +1,10 @@
-//! SQLite persistence. Guides, SOPs and feedback are whole JSON documents in one table each,
-//! with the columns lists and search need beside them; screenshots are content-addressed files
-//! in the media folder, so a guide's row stays small and a duplicated step shares its image.
-
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::model::{Feedback, Guide, Library, Sop};
+use crate::model::{Feedback, Guide, Library, MediaName, Sop};
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -72,7 +68,6 @@ impl Store {
         let mut out = Vec::new();
         for row in rows {
             let doc = row.map_err(err)?;
-            // One unreadable document shouldn't hide the rest of the library.
             match serde_json::from_str(&doc) {
                 Ok(v) => out.push(v),
                 Err(e) => eprintln!("openscribe: skipping unreadable document: {e}"),
@@ -144,7 +139,6 @@ impl Store {
             .map_err(err)
     }
 
-    /// Removes media files no guide refers to.
     pub fn sweep_media(&self, lib: &Library) -> Result<usize> {
         let used: std::collections::HashSet<&str> =
             lib.guides.iter().flat_map(|g| g.steps.iter().filter_map(|s| s.image.as_deref())).collect();
@@ -161,28 +155,20 @@ impl Store {
 }
 
 /// Writes `bytes` into `media` under a name derived from their content, and returns that name.
-pub fn put_media(media: &Path, bytes: &[u8], ext: &str) -> Result<String> {
-    let name = format!("{}.{ext}", content_hash(bytes));
+pub fn put_media(media: &Path, bytes: &[u8], ext: &str) -> Result<MediaName> {
+    let name = MediaName::try_from(format!("{}.{ext}", content_hash(bytes)))?;
     let path = media.join(&name);
     if !path.exists() {
-        let tmp = media.join(format!(".{name}.tmp"));
+        let tmp = media.join(format!(".{}.tmp", &*name));
         std::fs::write(&tmp, bytes).map_err(err)?;
         std::fs::rename(&tmp, &path).map_err(err)?;
     }
     Ok(name)
 }
 
-/// FNV-1a over the bytes, twice with different seeds: a 128-bit name that's stable across runs.
 fn content_hash(bytes: &[u8]) -> String {
     let fnv = |seed: u64| bytes.iter().fold(seed, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
     format!("{:016x}{:016x}", fnv(0xcbf2_9ce4_8422_2325), fnv(0x6c62_272e_07bb_0142))
-}
-
-/// A media name is only ever a hash and an extension; anything else is refused before it
-/// reaches a path.
-pub fn is_media_name(name: &str) -> bool {
-    let Some((stem, ext)) = name.split_once('.') else { return false };
-    stem.len() == 32 && stem.bytes().all(|b| b.is_ascii_hexdigit()) && matches!(ext, "png" | "jpg")
 }
 
 #[cfg(test)]
@@ -223,8 +209,8 @@ mod tests {
         assert!(store.load().unwrap().feedback.is_empty());
         let orphan = put_media(store.media_dir(), b"orphan", "jpg").unwrap();
         assert_eq!(store.sweep_media(&lib).unwrap(), 1);
-        assert!(!store.media_dir().join(orphan).exists());
-        assert!(store.media_dir().join(g.steps[0].image.as_ref().unwrap()).exists());
+        assert!(!store.media_dir().join(&orphan).exists());
+        assert!(store.media_dir().join(g.steps[0].image.as_deref().unwrap()).exists());
         store.delete_guide(&g.id).unwrap();
         assert!(store.load().unwrap().guides.is_empty());
     }
@@ -235,10 +221,13 @@ mod tests {
         let a = put_media(dir.path(), b"same", "png").unwrap();
         let b = put_media(dir.path(), b"same", "png").unwrap();
         assert_eq!(a, b);
-        assert!(is_media_name(&a));
-        assert!(!is_media_name("../../etc/passwd"));
-        assert!(!is_media_name("0123.png"));
-        assert!(!is_media_name(&a.replace(".png", ".exe")));
+        assert!(MediaName::try_from(String::from(a.clone())).is_ok());
+        assert!(MediaName::try_from("../../etc/passwd".to_string()).is_err());
+        assert!(MediaName::try_from("0123.png".to_string()).is_err());
+        assert!(MediaName::try_from(a.replace(".png", ".exe")).is_err());
+        assert!(put_media(dir.path(), b"same", "exe").is_err());
+        let evil = r#"{"id":"s","kind":"action","text":"","image":"../../secret.png","click":null,"target":null,"redactions":[],"url":null}"#;
+        assert!(serde_json::from_str::<Step>(evil).is_err());
     }
 
     #[test]

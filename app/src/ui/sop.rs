@@ -1,6 +1,3 @@
-//! The SOP editor: document properties, the approval workflow, sections (text or a procedure
-//! made of guides) and the revision history.
-
 use openscribe_core::export::Format;
 use openscribe_core::model::{Section, SectionBody, Sop, SopStatus, date};
 use rune::{Cursor, El, col, el, row, text};
@@ -80,7 +77,7 @@ fn title_block(ui: &Ui, sop: &Sop) -> El {
     {
         e
     } else {
-        common::title(ui, sop.title.clone()).key("sop-title").cursor(Cursor::Text).on_press(|s: &mut App| s.edit(Field::SopTitle))
+        common::title(ui, sop.title.clone()).key("sop-title").cursor(Cursor::Text).on_press(|s: &mut App| s.focus_field(Field::SopTitle))
     };
     col()
         .w_full()
@@ -106,7 +103,7 @@ fn meta_value(ui: &Ui, sop: &Sop, m: Meta, placeholder: &str) -> El {
         Meta::Department => &sop.department,
     };
     let (t, c) = if v.is_empty() { (placeholder.to_string(), ui.k.c.text_faint) } else { (v.clone(), ui.k.c.text_strong) };
-    text(t).key(format!("meta-{m:?}")).font(ui.k.ty.ui).color(c).truncate().cursor(Cursor::Text).on_press(move |s: &mut App| s.edit(Field::SopMeta(m)))
+    text(t).key(format!("meta-{m:?}")).font(ui.k.ty.ui).color(c).truncate().cursor(Cursor::Text).on_press(move |s: &mut App| s.focus_field(Field::SopMeta(m)))
 }
 
 fn properties(ui: &Ui, sop: &Sop) -> El {
@@ -116,7 +113,7 @@ fn properties(ui: &Ui, sop: &Sop) -> El {
     let cycle = SegmentedControl::new(&["3 mo", "6 mo", "1 yr", "2 yr"], picked)
         .on_pick(move |s: &mut App, i, _| {
             let months = CYCLES[i.min(CYCLES.len() - 1)];
-            s.with_sop(&id, |x| x.review_months = months)
+            s.update_sop(&id, |x| x.review_months = months)
         })
         .build(ui.k)
         .key("review-cycle");
@@ -237,7 +234,7 @@ fn section(ui: &Ui, sop: &Sop, i: usize, section: &Section) -> El {
         e
     } else {
         let sid = section.id.clone();
-        text(section.title.clone()).key(format!("sec-title-{}", section.id)).font(ui.h2()).color(ui.k.c.text_strong).grow(1.0).shrink().cursor(Cursor::Text).on_press(move |s: &mut App| s.edit(Field::SectionTitle(sid.clone())))
+        text(section.title.clone()).key(format!("sec-title-{}", section.id)).font(ui.h2()).color(ui.k.c.text_strong).grow(1.0).shrink().cursor(Cursor::Text).on_press(move |s: &mut App| s.focus_field(Field::SectionTitle(sid.clone())))
     };
     let (a, b, c, d) = (sop.id.clone(), sop.id.clone(), sop.id.clone(), section.id.clone());
     let mut controls = row().gap(2.0);
@@ -259,7 +256,7 @@ fn section(ui: &Ui, sop: &Sop, i: usize, section: &Section) -> El {
             } else {
                 let sid = section.id.clone();
                 let inner = if t.trim().is_empty() { text("Click to write this section").font(ui.step()).color(ui.k.c.text_faint) } else { text_lines(ui, t) };
-                col().key(format!("sec-body-{}", section.id)).w_full().cursor(Cursor::Text).on_press(move |s: &mut App| s.edit(Field::SectionBody(sid.clone()))).child(inner)
+                col().key(format!("sec-body-{}", section.id)).w_full().cursor(Cursor::Text).on_press(move |s: &mut App| s.focus_field(Field::SectionBody(sid.clone()))).child(inner)
             }
         }
     };

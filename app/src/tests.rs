@@ -51,7 +51,7 @@ fn report_needs_a_title_then_saves_with_diagnostics() {
     assert!(s.modal.is_none());
     let f = &s.lib.feedback[0];
     assert_eq!(f.kind, FeedbackKind::Idea);
-    assert_eq!(f.context, "SOPs");
+    assert_eq!(f.screen, "SOPs");
     assert!(f.diagnostics.as_deref().is_some_and(|d| d.contains("starting")));
     assert!(sent(&rx).iter().any(|c| matches!(c, Cmd::SaveFeedback(x) if x.id == f.id)));
 }

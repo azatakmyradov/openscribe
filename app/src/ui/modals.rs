@@ -1,6 +1,3 @@
-//! Dialogs: report an issue, new SOP, pick guides for a procedure, confirm a delete, and
-//! connect the browser extension.
-
 use openscribe_core::model::FeedbackKind;
 use openscribe_core::sop::Template;
 use rune::{El, col, row, text};

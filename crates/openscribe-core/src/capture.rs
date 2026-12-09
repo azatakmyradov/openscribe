@@ -1,7 +1,3 @@
-//! The capture server: a small HTTP API on 127.0.0.1 that the browser extension sends what it
-//! records to. It saves screenshots to the media folder, writes each step's instruction, and
-//! hands the app `Capture` events; the app owns the library and decides what to keep.
-//!
 //! Every call but `GET /v1/health` needs the pairing token in `X-OpenScribe-Token`. The server
 //! sends no CORS headers, so a web page can neither read its answers nor send that header.
 
@@ -17,7 +13,7 @@ use serde_json::json;
 use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::describe::{self, Event, EventKind};
-use crate::model::{Guide, Id, Rect, Step, StepKind, new_id};
+use crate::model::{Guide, Id, MediaName, Rect, Step, StepKind, new_id};
 use crate::store::put_media;
 
 pub const DEFAULT_PORT: u16 = 7457;
@@ -197,7 +193,7 @@ fn handle(ctx: &Ctx, mut req: Request) {
     }
 }
 
-fn decode_screenshot(ctx: &Ctx, data_url: &str) -> Result<String, String> {
+fn decode_screenshot(ctx: &Ctx, data_url: &str) -> Result<MediaName, String> {
     let (ext, b64) = if let Some(b) = data_url.strip_prefix("data:image/png;base64,") {
         ("png", b)
     } else if let Some(b) = data_url.strip_prefix("data:image/jpeg;base64,") {

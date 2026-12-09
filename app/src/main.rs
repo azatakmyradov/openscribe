@@ -1,6 +1,3 @@
-//! OpenScribe: capture a workflow once in your browser and get a step-by-step guide with
-//! screenshots; build SOPs from guides; report issues from anywhere in the app.
-
 #![forbid(unsafe_code)]
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
@@ -62,7 +59,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, _: &mut Tx) -> bool {
         if s.menu.take().is_some() {
             return true;
         }
-        if s.redact.take().is_some() {
+        if s.redacting_step.take().is_some() {
             return true;
         }
     }

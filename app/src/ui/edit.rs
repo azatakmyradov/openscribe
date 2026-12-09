@@ -1,6 +1,3 @@
-//! The in-place editor: whatever text a click opened, edited where it sits. Return (or leaving
-//! the field) saves it, Escape puts it back.
-
 use rune::{El, KeyEvent, TextStyle, Tx};
 use rune_kit::{TextArea, TextInput};
 
@@ -15,7 +12,6 @@ fn esc(s: &mut App, ev: &KeyEvent, _: &mut Tx) -> bool {
     false
 }
 
-/// One line: titles, step text, metadata.
 pub fn line(ui: &Ui, key: &str, style: TextStyle, placeholder: &str) -> Option<El> {
     let e = ui.s.editing.as_ref()?;
     Some(
@@ -35,7 +31,6 @@ pub fn line(ui: &Ui, key: &str, style: TextStyle, placeholder: &str) -> Option<E
     )
 }
 
-/// Several lines: descriptions and SOP sections. Return adds a line; leaving the field saves.
 pub fn area(ui: &Ui, key: &str, placeholder: &str) -> Option<El> {
     let e = ui.s.editing.as_ref()?;
     Some(
