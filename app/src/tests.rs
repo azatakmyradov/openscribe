@@ -202,7 +202,72 @@ fn guides_still_recording_are_not_exported() {
     sent(&rx);
     s.export_guide(&id, openscribe_core::export::Format::Html);
     assert!(!sent(&rx).iter().any(|c| matches!(c, Cmd::ExportGuide(..))));
+    s.handle(Msg::Capture(Capture::Step { guide: id.clone(), step: Step::new(StepKind::Action, "Click **Save**") }));
     s.handle(Msg::Capture(Capture::Finished { guide: id.clone() }));
     s.export_guide(&id, openscribe_core::export::Format::Html);
     assert!(sent(&rx).iter().any(|c| matches!(c, Cmd::ExportGuide(..))));
+}
+
+#[test]
+fn a_recording_that_captured_nothing_leaves_no_guide() {
+    let (mut s, rx) = app();
+    s.go(Screen::Sops);
+    let mut g = Guide::new("Desktop recording");
+    g.recording = true;
+    let id = g.id.clone();
+    s.handle(Msg::Capture(Capture::Started(g)));
+    assert_eq!(s.screen, Screen::Guide(id.clone()));
+    sent(&rx);
+
+    s.handle(Msg::Capture(Capture::Finished { guide: id.clone() }));
+    assert!(s.lib.guide(&id).is_none());
+    assert_eq!(s.screen, Screen::Sops);
+    assert_eq!(s.notice.as_ref().unwrap().title, "Nothing was recorded");
+    assert!(sent(&rx).iter().any(|c| matches!(c, Cmd::DeleteGuide(x) if *x == id)));
+}
+
+#[test]
+fn a_desktop_session_tracks_its_clock_pause_and_last_step() {
+    let (mut s, _rx) = app();
+    let mut g = Guide::new("Desktop recording");
+    g.recording = true;
+    let id = g.id.clone();
+    s.handle(Msg::Capture(Capture::Started(g)));
+    assert!(s.session.is_none());
+
+    s.handle(Msg::Desktop(Desktop::Recording { guide: id.clone(), paused: false }));
+    assert!(crate::shell::clock(&s).is_some_and(|c| c == "00:00"));
+    s.handle(Msg::Capture(Capture::Step { guide: id.clone(), step: Step::new(StepKind::Action, "Click **Invite**") }));
+    s.handle(Msg::Capture(Capture::Step { guide: "someone-else".into(), step: Step::new(StepKind::Action, "Click **Other**") }));
+    assert_eq!(s.session.as_ref().and_then(|x| x.last_step.as_deref()), Some("Click **Invite**"));
+
+    s.handle(Msg::Desktop(Desktop::Recording { guide: id.clone(), paused: true }));
+    let session = s.session.as_ref().unwrap();
+    assert!(session.paused_since.is_some());
+    let frozen = session.elapsed();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    assert_eq!(s.session.as_ref().unwrap().elapsed(), frozen, "the clock stands still while paused");
+
+    s.handle(Msg::Desktop(Desktop::Recording { guide: id.clone(), paused: false }));
+    assert!(s.session.as_ref().unwrap().paused_since.is_none());
+    s.handle(Msg::Desktop(Desktop::Idle));
+    assert!(s.session.is_none());
+}
+
+#[test]
+fn clock_reads_minutes_then_hours() {
+    use std::time::Duration;
+    assert_eq!(crate::state::clock(Duration::from_secs(7)), "00:07");
+    assert_eq!(crate::state::clock(Duration::from_secs(61)), "01:01");
+    assert_eq!(crate::state::clock(Duration::from_secs(3723)), "1:02:03");
+}
+
+#[test]
+fn shortcuts_are_listed_once_and_label_cleanly() {
+    let mut seen = std::collections::HashSet::new();
+    for k in crate::keys::ALL {
+        assert!(seen.insert(crate::keys::label(k.keys)), "{:?} listed twice", k.keys);
+    }
+    assert!(!crate::keys::global(crate::keys::RECORD).is_empty());
+    assert_ne!(crate::keys::global(crate::keys::RECORD), crate::keys::global(crate::keys::PAUSE));
 }

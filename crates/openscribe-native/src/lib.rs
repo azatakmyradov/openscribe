@@ -136,6 +136,27 @@ pub fn open_settings(p: Permission) {
     platform::open_settings(p);
 }
 
+/// The camera housing cut into the top of a MacBook's built-in display, in points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Notch {
+    /// The display's frame, top-left origin, in the global point space displays share.
+    pub screen: Bounds,
+    /// The housing's left edge from the display's left edge.
+    pub left: f64,
+    pub width: f64,
+    /// The housing's height, which is also the menu bar's on that display.
+    pub height: f64,
+}
+
+/// The notched displays connected now. Empty off macOS, on Macs without a notch, and off the
+/// main thread.
+pub fn notches() -> Vec<Notch> {
+    #[cfg(target_os = "macos")]
+    return platform::notches();
+    #[cfg(not(target_os = "macos"))]
+    Vec::new()
+}
+
 const BROWSERS: [&str; 12] =
     ["google chrome", "chrome", "chromium", "microsoft edge", "msedge", "brave browser", "brave", "vivaldi", "opera", "arc", "google chrome canary", "chrome beta"];
 

@@ -4,7 +4,7 @@ use rune::{Cursor, El, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Menu, MenuItem, Placement, SegmentedControl};
 
 use super::Ui;
-use super::common::{self, ghost_icon, ico, page};
+use super::common::{self, ghost_icon, ico, pane};
 use super::edit;
 use crate::state::{App, Confirm, Field, Meta, Modal, Screen};
 use crate::theme;
@@ -22,6 +22,7 @@ fn status_menu(ui: &Ui, sop: &Sop, layer: &mut Vec<El>) -> El {
                 SopStatus::Archived => "Archived",
             })
             .variant(if sop.status == SopStatus::InReview { ButtonVariant::Submit } else { ButtonVariant::Outline })
+            .control_size(ControlSize::Small)
             .icon(&rune_kit::glyphs::CHEVRON_DOWN)
             .on_press(|s: &mut App| s.toggle_menu("status"))
             .build(ui.k)
@@ -46,7 +47,7 @@ fn status_menu(ui: &Ui, sop: &Sop, layer: &mut Vec<El>) -> El {
     m.on_close(|s: &mut App| s.menu = None).build(ui.k, layer)
 }
 
-fn header_actions(ui: &Ui, sop: &Sop, layer: &mut Vec<El>) -> El {
+fn header_actions(ui: &Ui, sop: &Sop, layer: &mut Vec<El>) -> Vec<El> {
     let (a, b, c) = (sop.id.clone(), sop.id.clone(), sop.id.clone());
     let export = Menu::new("sop-export-menu")
         .open(ui.s.menu.as_deref() == Some("sop-export"))
@@ -63,12 +64,11 @@ fn header_actions(ui: &Ui, sop: &Sop, layer: &mut Vec<El>) -> El {
         }))
         .on_close(|s: &mut App| s.menu = None)
         .build(ui.k, layer);
-    row()
-        .gap(6.0)
-        .center_y()
-        .child(status_menu(ui, sop, layer))
-        .child(export)
-        .child(ghost_icon(ui, &theme::TRASH, "Delete SOP", move |s: &mut App| s.modal = Some(Modal::Confirm(Confirm::DeleteSop(c.clone())))).key("sop-delete"))
+    vec![
+        status_menu(ui, sop, layer),
+        export,
+        ghost_icon(ui, &theme::TRASH, "Delete SOP…", move |s: &mut App| s.modal = Some(Modal::Confirm(Confirm::DeleteSop(c.clone())))).key("sop-delete"),
+    ]
 }
 
 fn title_block(ui: &Ui, sop: &Sop) -> El {
@@ -77,17 +77,13 @@ fn title_block(ui: &Ui, sop: &Sop) -> El {
     {
         e
     } else {
-        common::title(ui, sop.title.clone()).key("sop-title").cursor(Cursor::Text).on_press(|s: &mut App| s.focus_field(Field::SopTitle))
+        text(sop.title.clone()).font(ui.h1()).color(ui.k.c.text_strong).wrap().key("sop-title").cursor(Cursor::Text).on_press(|s: &mut App| s.focus_field(Field::SopTitle))
     };
     col()
         .w_full()
-        .gap(8.0)
-        .child(row().gap(8.0).center_y().child(common::eyebrow(ui, &format!("SOP · v{}", sop.version))).child(common::status_badge(ui, sop.status)))
+        .gap(6.0)
         .child(title)
-}
-
-fn prop(ui: &Ui, label: &str, value: El) -> El {
-    col().grow(1.0).shrink().min_w(150.0).gap(4.0).child(text(label.to_string()).font(ui.k.ty.small).color(ui.k.c.text_faint)).child(value)
+        .child(row().gap(12.0).center_y().child(common::status_tag(ui, sop.status)).child(text(format!("v{}", sop.version)).font(ui.description()).color(ui.k.c.text_muted)))
 }
 
 fn meta_value(ui: &Ui, sop: &Sop, m: Meta, placeholder: &str) -> El {
@@ -118,32 +114,30 @@ fn properties(ui: &Ui, sop: &Sop) -> El {
         .build(ui.k)
         .key("review-cycle");
     let next = sop.next_review().map_or("After approval".to_string(), date);
-    let v = |t: String| text(t).font(ui.k.ty.ui).color(ui.k.c.text_strong);
-    col()
-        .key("sop-properties")
-        .w_full()
-        .gap(18.0)
-        .padding(18.0)
-        .radius(ui.k.radius.lg)
-        .fill(ui.card_fill())
-        .border(1.0, ui.line())
-        .child(
-            row()
-                .w_full()
-                .gap(20.0)
-                .child(prop(ui, "Document ID", meta_value(ui, sop, Meta::Code, "SOP-001")))
-                .child(prop(ui, "Owner", meta_value(ui, sop, Meta::Owner, "Who keeps it current")))
-                .child(prop(ui, "Department", meta_value(ui, sop, Meta::Department, "Team or function"))),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(20.0)
-                .center_y()
-                .child(prop(ui, "Review every", cycle))
-                .child(prop(ui, "Next review", v(next)))
-                .child(prop(ui, "Last updated", v(date(sop.updated)))),
-        )
+    let v = |t: String| text(t).font(ui.k.ty.ui).color(ui.k.c.text_base);
+    let fact = |key: &str, label: &str, value: El| {
+        row()
+            .key(key.to_string())
+            .w_full()
+            .min_h(44.0)
+            .px(common::ROW_PX)
+            .gap(12.0)
+            .center_y()
+            .child(text(label.to_string()).font(ui.k.ty.ui).color(ui.k.c.text_muted).w(120.0))
+            .child(row().grow(1.0).shrink().min_w(0.0).child(value))
+    };
+    common::card(
+        ui,
+        "sop-properties",
+        vec![
+            fact("fact-code", "Document ID", meta_value(ui, sop, Meta::Code, "SOP-001")),
+            fact("fact-owner", "Owner", meta_value(ui, sop, Meta::Owner, "Who keeps it current")),
+            fact("fact-dept", "Department", meta_value(ui, sop, Meta::Department, "Team or function")),
+            fact("fact-cycle", "Review every", cycle),
+            fact("fact-next", "Next review", v(next)),
+            fact("fact-updated", "Last updated", v(date(sop.updated))),
+        ],
+    )
 }
 
 fn text_lines(ui: &Ui, body: &str) -> El {
@@ -182,10 +176,10 @@ fn procedure(ui: &Ui, sop: &Sop, section: &Section, ids: &[String]) -> El {
                     .grow(1.0)
                     .shrink()
                     .gap(2.0)
-                    .child(text(g.title.clone()).font(ui.k.ty.ui_medium).color(ui.k.c.text_strong).truncate())
-                    .child(text(common::plural(g.action_count(), "step", "steps")).font(ui.k.ty.small).color(ui.k.c.text_muted)),
+                    .child(text(g.title.clone()).font(ui.k.ty.ui_medium).color(ui.k.c.text_base).truncate())
+                    .child(text(common::plural(g.action_count(), "step", "steps")).font(ui.description()).color(ui.k.c.text_muted)),
             )
-            .child(common::ghost(ui, "Open", Some(&theme::LINK), move |s: &mut App| s.go(Screen::Guide(open.clone()))))
+            .child(ghost_icon(ui, &theme::LINK, "Open guide", move |s: &mut App| s.go(Screen::Guide(open.clone()))))
             .child(ghost_icon(ui, &rune_kit::glyphs::CLOSE, "Remove from procedure", move |s: &mut App| {
                 let keep: Vec<String> = s.lib.sop(&sid).and_then(|x| x.sections.iter().find(|y| y.id == secid)).map_or(Vec::new(), |y| match &y.body {
                     SectionBody::Guides(v) => v.iter().filter(|x| **x != rm).cloned().collect(),
@@ -202,14 +196,14 @@ fn procedure(ui: &Ui, sop: &Sop, section: &Section, ids: &[String]) -> El {
                         .w_full()
                         .gap(10.0)
                         .items_start()
-                        .child(text(format!("{number}.")).font(ui.k.ty.ui_medium).color(ui.accent()).w(24.0))
+                        .child(text(format!("{number}.")).font(ui.k.ty.ui_medium).color(ui.k.c.text_muted).w(24.0))
                         .child(common::step_text(ui, &step.text, ui.k.ty.ui, ui.k.c.text_base).grow(1.0).shrink())
                 }
                 None => row().w_full().gap(10.0).items_start().child(el().w(24.0)).child(common::step_text(ui, &step.text, ui.k.ty.ui, ui.k.c.text_muted).grow(1.0).shrink()),
             };
             steps = steps.child(line);
         }
-        c = c.child(col().key(format!("proc-{}", g.id)).w_full().gap(12.0).padding(14.0).radius(ui.k.radius.md).border(1.0, ui.line()).fill(ui.k.c.bg_base).child(head).child(steps));
+        c = c.child(common::raised(ui, &format!("proc-{}", g.id)).gap(12.0).padding(common::ROW_PX).child(head).child(steps));
     }
     let (sid, secid) = (sop.id.clone(), section.id.clone());
     let picked = ids.to_vec();
@@ -260,65 +254,57 @@ fn section(ui: &Ui, sop: &Sop, i: usize, section: &Section) -> El {
             }
         }
     };
-    let tag = matches!(section.body, SectionBody::Guides(_)).then(|| {
-        row().gap(5.0).center_y().px(8.0).py(2.0).radius(9.0).fill(ui.accent_soft()).child(ico(ui, &theme::GUIDE, 12.0, ui.accent())).child(text("Procedure").font(ui.k.ty.small_medium).color(ui.accent()))
-    });
-    let mut head = row().w_full().gap(10.0).center_y().child(title);
+    let tag = matches!(section.body, SectionBody::Guides(_)).then(|| ico(ui, &theme::GUIDE, 14.0, ui.k.c.icon_muted).help("Procedure: steps from guides"));
+    let mut head = row().w_full().gap(8.0).center_y();
     if let Some(t) = tag {
         head = head.child(t);
     }
-    col().key(format!("section-{}", section.id)).w_full().gap(12.0).pt(20.0).border_sides([1.0, 0.0, 0.0, 0.0], ui.line()).child(head.child(controls)).child(body)
+    col().key(format!("section-{}", section.id)).w_full().gap(10.0).hover_group().child(head.child(title).child(controls.group_opacity(0.0, 1.0))).child(body)
 }
 
 fn history(ui: &Ui, sop: &Sop) -> El {
-    let mut t = col().w_full().radius(ui.k.radius.md).border(1.0, ui.line()).clip_rounded(ui.k.radius.md);
-    let cell = |s: String, w: Option<f32>, strong: bool| {
-        let e = text(s).font(if strong { ui.k.ty.small_medium } else { ui.k.ty.small }).color(if strong { ui.k.c.text_strong } else { ui.k.c.text_muted });
-        match w {
-            Some(w) => e.w(w),
-            None => e.grow(1.0).shrink(),
-        }
-    };
-    t = t.child(row().w_full().px(14.0).py(8.0).fill(ui.k.c.layer_02).child(cell("Version".into(), Some(90.0), true)).child(cell("Date".into(), Some(120.0), true)).child(cell("Change".into(), None, true)));
-    for r in sop.revisions.iter().rev() {
-        t = t.child(
+    let rows = sop
+        .revisions
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(i, r)| {
             row()
+                .key(format!("rev-{i}"))
                 .w_full()
-                .px(14.0)
-                .py(9.0)
-                .border_sides([1.0, 0.0, 0.0, 0.0], ui.line())
-                .child(cell(format!("v{}", r.version), Some(90.0), false))
-                .child(cell(date(r.date), Some(120.0), false))
-                .child(cell(r.note.clone(), None, false)),
-        );
-    }
-    col().w_full().gap(12.0).pt(20.0).border_sides([1.0, 0.0, 0.0, 0.0], ui.line()).child(text("Revision history").font(ui.h2()).color(ui.k.c.text_strong)).child(t)
+                .min_h(40.0)
+                .px(common::ROW_PX)
+                .gap(12.0)
+                .center_y()
+                .child(text(format!("v{}", r.version)).font(ui.k.ty.ui_medium).color(ui.k.c.text_base).w(56.0))
+                .child(text(r.note.clone()).font(ui.k.ty.ui).color(ui.k.c.text_base).grow(1.0).shrink().truncate())
+                .child(text(date(r.date)).font(ui.description()).color(ui.k.c.text_faint))
+        })
+        .collect();
+    common::section(ui, "sop-history", "Revisions", rows)
 }
 
-pub fn view(ui: &Ui, id: &str, layer: &mut Vec<El>) -> El {
+pub fn view(ui: &Ui, id: &str, layer: &mut Vec<El>) -> common::Page {
     let Some(sop) = ui.s.lib.sop(id) else {
-        return page(ui, "missing", common::title(ui, "SOP not found"), None, None, common::empty(ui, &theme::SOP, "This SOP was deleted", "Go back to your SOPs.", Some(common::primary(ui, "All SOPs", None, |s: &mut App| s.go(Screen::Sops)))));
+        return pane(ui, "missing", "SOPs", true, Vec::new(), common::empty(ui, &theme::SOP, "This SOP was deleted", "It's no longer in your library", Some(common::secondary(ui, "All SOPs", None, |s: &mut App| s.go(Screen::Sops)))));
     };
-    let mut body = col().w_full().gap(24.0).child(properties(ui, sop));
+    let mut body = col().w_full().max_w(common::CONTENT_W).gap(28.0).pt(8.0).child(title_block(ui, sop).px(common::ROW_PX)).child(properties(ui, sop));
     if sop.status == SopStatus::Approved {
-        body = body.child(
-            rune_kit::Callout::success()
-                .title(format!("Approved · v{}", sop.version))
-                .description("Editing this SOP, or a guide it uses, moves it back to draft as the next minor version.")
-                .build(ui.k),
-        );
+        body = body.child(rune_kit::Callout::success().title(format!("Approved · v{}", sop.version)).description("Edits start the next draft").build(ui.k));
     }
     for (i, s) in sop.sections.iter().enumerate() {
-        body = body.child(section(ui, sop, i, s));
+        body = body.child(section(ui, sop, i, s).px(common::ROW_PX));
     }
     let (a, b) = (sop.id.clone(), sop.id.clone());
     body = body
         .child(
             row()
-                .gap(8.0)
-                .child(common::ghost(ui, "Add text section", Some(&rune_kit::glyphs::PLUS), move |s: &mut App| s.add_section(&a)))
-                .child(common::ghost(ui, "Add procedure", Some(&theme::GUIDE), move |s: &mut App| s.add_procedure(&b))),
+                .gap(4.0)
+                .px(common::ROW_PX - 8.0)
+                .child(common::ghost(ui, "Text section", Some(&rune_kit::glyphs::PLUS), move |s: &mut App| s.add_section(&a)))
+                .child(common::ghost(ui, "Procedure", Some(&rune_kit::glyphs::PLUS), move |s: &mut App| s.add_procedure(&b))),
         )
         .child(history(ui, sop));
-    page(ui, "sop", title_block(ui, sop), None, Some(header_actions(ui, sop, layer)), body)
+    let actions = header_actions(ui, sop, layer);
+    pane(ui, "sop", "SOPs", true, actions, body)
 }

@@ -1,18 +1,18 @@
-mod common;
+pub mod common;
 mod edit;
 mod feedback;
 mod guide;
 mod guides;
-mod home;
+pub mod hud;
 mod modals;
 mod settings;
 mod sidebar;
 mod sop;
 mod sops;
 
-use rune::{Cx, El, Spring, col};
-use rune_kit::shell::{PaneMotion, SidebarToggle, SplitView, Toolbar};
+use rune::{Cx, El, Spring, col, el, row};
 use rune_kit::ControlSize;
+use rune_kit::shell::{PaneMotion, SidebarToggle, SplitView, Toolbar};
 
 pub use common::Ui;
 
@@ -24,8 +24,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let k = theme::kit(dark);
     let ui = Ui { s, k: &k, dark };
     let mut layer = Vec::new();
-    let main = match &s.screen {
-        Screen::Home => home::view(&ui, &mut layer),
+    let page = match &s.screen {
         Screen::Guides => guides::view(&ui, &mut layer),
         Screen::Guide(id) => guide::view(&ui, id, &mut layer),
         Screen::Sops => sops::view(&ui, &mut layer),
@@ -33,30 +32,44 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         Screen::Feedback => feedback::view(&ui, &mut layer),
         Screen::Settings => settings::view(&ui, &mut layer),
     };
-    let main = col().key(format!("screen-{}", s.screen.name())).w_full().h_full().min_h(0.0).fill(k.c.bg_base).child(main);
+    // On macOS the header rides in the toolbar band beside the traffic lights.
+    let mac = cfg!(target_os = "macos");
+    let mut toolbar = Toolbar::new();
+    let main = if mac {
+        let mut lead = page.lead(&ui);
+        if !page.back && s.sidebar.is_open() {
+            // The band pads 12 beside an open sidebar; the title still lands on the text rail.
+            lead.insert(0, el().key("pane-rail").w(common::RAIL - 16.0).a11y_hidden());
+        }
+        for e in lead {
+            toolbar = toolbar.leading(e);
+        }
+        toolbar = toolbar.trailing(row().key("pane-actions").gap(8.0).center_y().children(page.actions));
+        page.body
+    } else {
+        page.with_header(&ui)
+    };
+    let main = col().key(format!("screen-{}", s.screen.name())).w_full().h_full().min_h(0.0).child(main);
     modals::view(&ui, &mut layer);
     if let Some(n) = common::notice(&ui) {
         layer.push(n);
     }
-    let toolbar = Toolbar::new().title(toolbar_title(s)).trailing(common::toolbar_actions(&ui));
-    let body = SplitView::new(main)
+    let insets = cx.chrome_insets();
+    let own_titlebar = cfg!(windows) && insets.height > 0.0;
+    if own_titlebar {
+        toolbar = toolbar.trailing(row().child(el().key("caption-clear").w((insets.trailing - 4.0).max(0.0)).a11y_hidden()));
+    }
+    let mut split = SplitView::new(main)
         .sidebar(&s.sidebar, |s: &mut App| &mut s.sidebar, sidebar::view(&ui))
         .toolbar(toolbar)
         .titlebar_inset(cx.titlebar_inset())
         .frame_inset(8.0)
-        .toolbar_in_panel()
-        .sidebar_padding(14.0, 10.0)
-        .sidebar_toggle(SidebarToggle::new().size(ControlSize::Large).past_lights(16.0).edge(18.0).gap(4.0).in_header())
+        .sidebar_padding(10.0, 10.0)
+        .sidebar_toggle(SidebarToggle::new().size(ControlSize::Large).past_lights(16.0).edge(14.0).gap(4.0).in_header())
         .pane_motion(PaneMotion::new().spring(Spring::new(0.3, 0.0)))
-        .reduced_motion(cx.is_reduced_motion())
-        .build(&k);
-    rune_kit::root(body, layer)
-}
-
-fn toolbar_title(s: &App) -> String {
-    match &s.screen {
-        Screen::Guide(id) => s.lib.guide(id).map_or("Guide".into(), |g| g.title.clone()),
-        Screen::Sop(id) => s.lib.sop(id).map_or("SOP".into(), |x| x.title.clone()),
-        other => other.name().into(),
+        .reduced_motion(cx.is_reduced_motion());
+    if !own_titlebar {
+        split = split.toolbar_in_panel();
     }
+    rune_kit::root(split.build(&k), layer)
 }

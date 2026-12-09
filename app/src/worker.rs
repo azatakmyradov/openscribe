@@ -57,6 +57,8 @@ pub struct Ready {
     pub repo: String,
     pub port: u16,
     pub theme: String,
+    pub close_to_tray: bool,
+    pub show_hud: bool,
 }
 
 #[derive(Clone)]
@@ -123,7 +125,9 @@ pub fn open(data: &Path) -> Result<(Store, Ready), String> {
     let port = store.setting("port").and_then(|p| p.parse().ok()).unwrap_or(capture::DEFAULT_PORT);
     let repo = store.setting("repo").unwrap_or_else(|| DEFAULT_REPO.into());
     let theme = store.setting("theme").unwrap_or_default();
-    let ready = Ready { lib, media: store.media_dir().to_path_buf(), exports: exports_dir(data), data: data.to_path_buf(), token, repo, port, theme };
+    let on = |key: &str| store.setting(key).is_none_or(|v| v != "off");
+    let (close_to_tray, show_hud) = (on("close_to_tray"), on("show_hud"));
+    let ready = Ready { lib, media: store.media_dir().to_path_buf(), exports: exports_dir(data), data: data.to_path_buf(), token, repo, port, theme, close_to_tray, show_hud };
     Ok((store, ready))
 }
 
