@@ -1,124 +1,141 @@
-use rune::{El, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, SegmentedControl, TextInput};
+use openscribe_native::Permission;
+use rune::{El, Tx, row};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, SegmentedControl, TextInput};
 
 use super::Ui;
-use super::common::{self, page};
+use super::common::{self, pane, section, setting, toggle};
+use super::modals::keycaps;
+use crate::keys;
 use crate::state::{App, Modal, Server, ThemePref};
-use crate::theme;
 
-fn group(ui: &Ui, key: &str, title: &str, blurb: &str, body: El) -> El {
-    col()
-        .key(format!("settings-{key}"))
-        .w_full()
-        .gap(14.0)
-        .padding(20.0)
-        .radius(ui.k.radius.lg)
-        .fill(ui.card_fill())
-        .border(1.0, ui.line())
-        .child(col().gap(4.0).child(text(title.to_string()).font(ui.h2()).color(ui.k.c.text_strong)).child(text(blurb.to_string()).font(ui.k.ty.body).color(ui.k.c.text_muted).wrap()))
-        .child(body)
-}
-
-fn label(ui: &Ui, t: &str) -> El {
-    text(t.to_string()).font(ui.k.ty.small_medium).color(ui.k.c.text_muted)
-}
-
-fn path_row(ui: &Ui, key: &str, title: &str, path: &std::path::Path) -> El {
+fn show_button(ui: &Ui, key: &str, path: &std::path::Path) -> El {
     let p = path.to_path_buf();
-    row()
+    Button::new("Show")
+        .variant(ButtonVariant::Outline)
+        .control_size(ControlSize::Small)
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            let _ = std::fs::create_dir_all(&p);
+            if let Err(e) = tx.open_path(&p) {
+                s.fail("Couldn't open the folder", e.to_string());
+            }
+        })
+        .build(ui.k)
         .key(key.to_string())
-        .w_full()
-        .gap(12.0)
-        .center_y()
-        .child(col().grow(1.0).shrink().gap(2.0).child(label(ui, title)).child(text(path.display().to_string()).font(ui.k.ty.mono).color(ui.k.c.text_base).truncate_middle()))
-        .child(
-            Button::new("Show")
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Small)
-                .on_press(move |s: &mut App, tx: &mut Tx| {
-                    let _ = std::fs::create_dir_all(&p);
-                    if let Err(e) = tx.open_path(&p) {
-                        s.fail("Couldn't open the folder", e.to_string());
-                    }
-                })
-                .build(ui.k),
-        )
 }
 
-pub fn view(ui: &Ui, _layer: &mut Vec<El>) -> El {
-    let s = ui.s;
-    let (dot, status) = match &s.server {
-        Server::Listening(p) => (ui.k.c.success.icon, format!("Listening on 127.0.0.1:{p}")),
-        Server::Starting => (ui.k.c.warning.icon, "Starting…".into()),
-        Server::Failed(e) => (ui.k.c.danger.icon, e.clone()),
-    };
-    let token = if s.token_shown { s.token.clone() } else { "•".repeat(24) };
-    let capture = col()
-        .w_full()
-        .gap(14.0)
-        .child(row().gap(8.0).center_y().child(rune::el().size(8.0, 8.0).radius(4.0).fill(dot)).child(text(status).font(ui.k.ty.ui).color(ui.k.c.text_base).wrap()))
-        .child(
-            row()
-                .w_full()
-                .gap(10.0)
-                .items_end()
-                .child(
-                    col().gap(6.0).child(label(ui, "Port")).child(
-                        TextInput::new(&s.port)
-                            .width(Some(120.0))
-                            .on_edit(|s: &mut App| &mut s.port)
-                            .on_submit(|s: &mut App, _| s.save_port())
-                            .build(ui.k)
-                            .key("port"),
-                    ),
-                )
-                .child(common::secondary(ui, "Apply", None, |s: &mut App| s.save_port()).key("port-apply")),
-        )
-        .child(
-            col().gap(6.0).child(label(ui, "Pairing token")).child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .center_y()
-                    .child(text(token).font(ui.k.ty.mono).color(ui.k.c.text_base).grow(1.0).shrink().truncate().key("token"))
-                    .child(common::ghost(ui, if s.token_shown { "Hide" } else { "Show" }, Some(&rune_kit::glyphs::EYE), |s: &mut App| s.token_shown = !s.token_shown).key("token-show"))
-                    .child(
-                        Button::new("Copy")
-                            .variant(ButtonVariant::Outline)
-                            .control_size(ControlSize::Small)
-                            .icon(&rune_kit::glyphs::COPY)
-                            .on_press(|s: &mut App, tx: &mut Tx| {
-                                tx.copy(s.token.clone());
-                                s.notify("Token copied", Some("Paste it into the extension's popup.".into()));
-                            })
-                            .build(ui.k)
-                            .key("token-copy"),
-                    ),
-            ),
-        )
-        .child(row().child(common::ghost(ui, "How to install the extension", Some(&theme::PLUG), |s: &mut App| s.modal = Some(Modal::Connect))));
+fn folder(path: &std::path::Path) -> String {
+    let p = path.display().to_string();
+    std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).ok().and_then(|home| p.strip_prefix(&home).map(|rest| format!("~{rest}"))).unwrap_or(p)
+}
 
-    let shortcuts = format!("{} starts and stops recording, {} pauses it. They work from any app.", crate::desktop::shortcut("R"), crate::desktop::shortcut("P"));
-    let mut desktop = col().w_full().gap(14.0);
+fn permission(ui: &Ui, p: Permission, granted: bool) -> El {
+    let (title, why) = match p {
+        Permission::Accessibility => ("Accessibility", "Reads what you click, so steps say “Click Save”"),
+        Permission::ScreenRecording => ("Screen Recording", "Takes a screenshot for each step"),
+    };
+    let control = if granted {
+        common::status(ui, ui.k.c.success.icon, "Allowed")
+    } else {
+        common::secondary(ui, "Allow…", None, move |s: &mut App| s.allow(p)).key(format!("allow-{p:?}"))
+    };
+    setting(ui, &format!("perm-{p:?}"), title, Some(why), control)
+}
+
+fn hotkey(ui: &Ui, key: &str, what: &str, chord: &str) -> El {
+    let label = keys::global(chord);
+    let caps: Vec<&str> = if cfg!(target_os = "macos") { label.split("").filter(|c| !c.is_empty()).collect() } else { label.split('+').collect() };
+    setting(ui, key, what, None, keycaps(ui, &caps))
+}
+
+pub fn view(ui: &Ui, _layer: &mut Vec<El>) -> common::Page {
+    let s = ui.s;
+    let mut body = common::stack();
+
+    let mut recording = Vec::new();
     if !s.desktop_supported {
-        desktop = desktop.child(text("Desktop capture works on macOS and Windows.").font(ui.k.ty.body).color(ui.k.c.text_muted).wrap());
+        recording.push(setting(ui, "unsupported", "Desktop recording", Some("Works on macOS and Windows"), rune::el()));
     } else {
         if s.permissions_needed {
-            desktop = desktop
-                .child(super::modals::permission_row(ui, openscribe_native::Permission::Accessibility, s.permissions.accessibility))
-                .child(super::modals::permission_row(ui, openscribe_native::Permission::ScreenRecording, s.permissions.screen_recording));
+            recording.push(permission(ui, Permission::Accessibility, s.permissions.accessibility));
+            recording.push(permission(ui, Permission::ScreenRecording, s.permissions.screen_recording));
         }
-        desktop = desktop.child(text(shortcuts).font(ui.k.ty.small).color(ui.k.c.text_muted).wrap()).child(
-            row().child(
-                Button::new("Record a workflow")
-                    .variant(ButtonVariant::Outline)
-                    .icon(&theme::RECORD)
-                    .on_press(|s: &mut App, tx: &mut Tx| s.start_recording(tx))
-                    .build(ui.k)
-                    .key("settings-record"),
-            ),
-        );
+        let (hud, about) = if cfg!(target_os = "macos") {
+            ("Recording island", "Clock by the notch; point at it to pause or finish")
+        } else {
+            ("Recording bar", "Timer, last step, pause and finish while you record")
+        };
+        recording.push(toggle(ui, "toggle-hud", hud, about, s.show_hud, |s: &mut App| s.set_show_hud(!s.show_hud)));
     }
+    let tray = if cfg!(target_os = "macos") { "Stays in the menu bar so shortcuts keep working" } else { "Stays in the notification area so shortcuts keep working" };
+    recording.push(toggle(ui, "toggle-tray", "Keep running when closed", tray, s.close_to_tray, |s: &mut App| s.set_close_to_tray(!s.close_to_tray)));
+    body = body.child(section(ui, "settings-recording", "Recording", recording));
+
+    if s.desktop_supported {
+        body = body.child(section(
+            ui,
+            "settings-shortcuts",
+            "Shortcuts",
+            vec![
+                hotkey(ui, "key-record", "Start or finish a recording", keys::RECORD),
+                hotkey(ui, "key-pause", "Pause or resume", keys::PAUSE),
+                hotkey(ui, "key-show", "Show OpenScribe", keys::SHOW),
+                common::link_row(ui, "all-shortcuts", "All shortcuts", None, |s: &mut App, _| s.modal = Some(Modal::Shortcuts)),
+            ],
+        ));
+    }
+
+    let (dot, status) = match &s.server {
+        Server::Listening(p) => (ui.k.c.success.icon, format!("On · port {p}")),
+        Server::Starting => (ui.k.c.warning.icon, "Starting…".into()),
+        Server::Failed(_) => (ui.k.c.danger.icon, "Off".into()),
+    };
+    let about = match &s.server {
+        Server::Failed(e) => e.clone(),
+        _ => "Adds page text and exact outlines in Chrome, Edge and Brave".into(),
+    };
+    let port = row()
+        .gap(6.0)
+        .center_y()
+        .child(TextInput::new(&s.port).height(28.0).width(Some(80.0)).on_edit(|s: &mut App| &mut s.port).on_submit(|s: &mut App, _| s.save_port()).build(ui.k).key("port"))
+        .child(common::ghost(ui, "Apply", None, |s: &mut App| s.save_port()).key("port-apply"));
+    let token = if s.token_shown { s.token.clone() } else { "•".repeat(16) };
+    let token_controls = row()
+        .gap(2.0)
+        .center_y()
+        .child(
+            IconButton::new(&rune_kit::glyphs::EYE)
+                .variant(IconButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .label(if s.token_shown { "Hide token" } else { "Show token" })
+                .help(if s.token_shown { "Hide" } else { "Show" })
+                .on_press(|s: &mut App| s.token_shown = !s.token_shown)
+                .build(ui.k)
+                .key("token-show"),
+        )
+        .child(
+            IconButton::new(&rune_kit::glyphs::COPY)
+                .variant(IconButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .label("Copy token")
+                .help("Copy")
+                .on_press(|s: &mut App, tx: &mut Tx| {
+                    tx.copy(s.token.clone());
+                    s.notify("Token copied", Some("Paste it into the extension".into()));
+                })
+                .build(ui.k)
+                .key("token-copy"),
+        );
+    body = body.child(section(
+        ui,
+        "settings-extension",
+        "Browser extension",
+        vec![
+            common::item(ui, "ext-status", None, "Connection", Some(about), Some(common::status(ui, dot, status))),
+            setting(ui, "ext-port", "Port", None, port),
+            common::item(ui, "ext-token", None, "Pairing token", Some(token), Some(token_controls)),
+            common::link_row(ui, "ext-install", "Install the extension", None, |s: &mut App, _| s.modal = Some(Modal::Connect)),
+        ],
+    ));
 
     let picked = match s.theme {
         ThemePref::System => 0,
@@ -126,40 +143,36 @@ pub fn view(ui: &Ui, _layer: &mut Vec<El>) -> El {
         ThemePref::Dark => 2,
     };
     let appearance = SegmentedControl::new(&["System", "Light", "Dark"], Some(picked))
-        .on_pick(|s: &mut App, i, _| s.set_theme(match i {
-            1 => ThemePref::Light,
-            2 => ThemePref::Dark,
-            _ => ThemePref::System,
-        }))
+        .on_pick(|s: &mut App, i, _| {
+            s.set_theme(match i {
+                1 => ThemePref::Light,
+                2 => ThemePref::Dark,
+                _ => ThemePref::System,
+            })
+        })
         .build(ui.k)
         .key("theme");
+    body = body.child(section(ui, "settings-appearance", "Appearance", vec![setting(ui, "theme-row", "Theme", None, appearance)]));
 
-    let repo = row()
-        .w_full()
-        .gap(10.0)
-        .items_end()
-        .child(
-            col().grow(1.0).gap(6.0).child(label(ui, "GitHub repository")).child(
-                TextInput::new(&s.repo)
-                    .width(None)
-                    .placeholder("owner/name")
-                    .on_edit(|s: &mut App| &mut s.repo)
-                    .on_submit(|s: &mut App, _| s.save_repo())
-                    .build(ui.k)
-                    .key("repo"),
-            ),
-        )
-        .child(common::secondary(ui, "Save", None, |s: &mut App| s.save_repo()).key("repo-save"));
+    let repo = TextInput::new(&s.repo)
+        .height(28.0)
+        .width(Some(200.0))
+        .placeholder("owner/name")
+        .on_edit(|s: &mut App| &mut s.repo)
+        .on_submit(|s: &mut App, _| s.save_repo())
+        .build(ui.k)
+        .key("repo");
+    let repo = row().gap(6.0).center_y().child(repo).child(common::ghost(ui, "Save", None, |s: &mut App| s.save_repo()).key("repo-save"));
+    body = body.child(section(ui, "settings-feedback", "Feedback", vec![setting(ui, "repo-row", "GitHub repository", Some("Reports open as issues here"), repo)]));
 
-    let files = col().w_full().gap(12.0).child(path_row(ui, "data-path", "Library", &s.data)).child(path_row(ui, "exports-path", "Exports", &s.exports));
-
-    let body = col()
-        .w_full()
-        .gap(16.0)
-        .child(group(ui, "desktop", "Desktop capture", "Record clicks, typing and screenshots in any app on this computer. Clicks in OpenScribe itself are never recorded.", desktop))
-        .child(group(ui, "capture", "Browser extension", "Optional. In Chrome, Edge or Brave the extension adds page text, links and exact outlines. While it records, OpenScribe leaves browser clicks to it. Nothing leaves your machine.", capture))
-        .child(group(ui, "appearance", "Appearance", "Follow your system, or pick one.", appearance))
-        .child(group(ui, "feedback", "Feedback", "Reports you file in the app open as issues in this repository when you send them.", repo))
-        .child(group(ui, "files", "Files", "Your guides, SOPs and screenshots live in the library folder; exports are written next to your documents.", files));
-    page(ui, "settings", common::title(ui, "Settings"), None, None, body)
+    body = body.child(section(
+        ui,
+        "settings-files",
+        "Files",
+        vec![
+            common::item(ui, "data-path", None, "Library", Some(folder(&s.data)), Some(show_button(ui, "data-show", &s.data))),
+            common::item(ui, "exports-path", None, "Exports", Some(folder(&s.exports)), Some(show_button(ui, "exports-show", &s.exports))),
+        ],
+    ));
+    pane(ui, "settings", "Settings", false, Vec::new(), body)
 }

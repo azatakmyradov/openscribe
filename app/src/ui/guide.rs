@@ -4,27 +4,21 @@ use rune::{Color, Cursor, El, Phase, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Menu, MenuItem, Placement};
 
 use super::Ui;
-use super::common::{self, ghost_icon, ico, page, plural};
+use super::common::{self, ghost_icon, ico, pane, plural};
 use super::edit;
 use crate::state::{App, Confirm, Field, Modal, Screen};
 use crate::theme;
 
-pub const IMG_W: f32 = 680.0;
+pub const IMG_W: f32 = 640.0;
 
-fn missing(ui: &Ui) -> El {
-    page(
-        ui,
-        "missing",
-        common::title(ui, "Guide not found"),
-        None,
-        None,
-        common::empty(ui, &theme::GUIDE, "This guide was deleted", "Go back to your guides.", Some(common::primary(ui, "All guides", None, |s: &mut App| s.go(Screen::Guides)))),
-    )
+fn missing(ui: &Ui) -> common::Page {
+    pane(ui, "missing", "Guides", true, Vec::new(), common::empty(ui, &theme::GUIDE, "This guide was deleted", "It's no longer in your library", Some(common::secondary(ui, "All guides", None, |s: &mut App| s.go(Screen::Guides)))))
 }
 
-fn header_actions(ui: &Ui, g: &Guide, layer: &mut Vec<El>) -> El {
+fn header_actions(ui: &Ui, g: &Guide, layer: &mut Vec<El>) -> Vec<El> {
     let id = g.id.clone();
     let (a, b, c, d, e, f) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
+    let sop = id.clone();
     let export = Menu::new("export-menu")
         .open(ui.s.menu.as_deref() == Some("export"))
         .placement(Placement::BottomEnd)
@@ -32,6 +26,7 @@ fn header_actions(ui: &Ui, g: &Guide, layer: &mut Vec<El>) -> El {
         .trigger(
             Button::new("Export")
                 .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
                 .icon(&theme::EXPORT)
                 .on_press(|s: &mut App| s.toggle_menu("export"))
                 .build(ui.k)
@@ -63,6 +58,10 @@ fn header_actions(ui: &Ui, g: &Guide, layer: &mut Vec<El>) -> El {
         .placement(Placement::BottomEnd)
         .min_width(220.0)
         .trigger(ghost_icon(ui, &theme::MORE, "More actions", |s: &mut App| s.toggle_menu("guide-more")).key("guide-more-trigger"))
+        .item(MenuItem::new("Create SOP from this guide").icon(&theme::SOP).on_select(move |s: &mut App| {
+            s.menu = None;
+            s.open_new_sop(vec![sop.clone()])
+        }))
         .item(MenuItem::new("Add screenshots…").icon(&theme::IMAGE).on_select_tx(move |s: &mut App, tx: &mut Tx| {
             s.menu = None;
             pick_images(tx, d.clone());
@@ -78,12 +77,7 @@ fn header_actions(ui: &Ui, g: &Guide, layer: &mut Vec<El>) -> El {
         }))
         .on_close(|s: &mut App| s.menu = None)
         .build(ui.k, layer);
-    row()
-        .gap(8.0)
-        .center_y()
-        .child(common::secondary(ui, "Create SOP", Some(&theme::SOP), move |s: &mut App| s.open_new_sop(vec![id.clone()])))
-        .child(export)
-        .child(more)
+    vec![export, more]
 }
 
 pub fn pick_images(tx: &mut Tx, guide: String) {
@@ -101,7 +95,10 @@ fn title_block(ui: &Ui, g: &Guide) -> El {
     {
         return e;
     }
-    common::title(ui, g.title.clone())
+    text(g.title.clone())
+        .font(ui.h1())
+        .color(ui.k.c.text_strong)
+        .wrap()
         .key("guide-title")
         .cursor(Cursor::Text)
         .help("Click to rename")
@@ -115,25 +112,15 @@ fn description_block(ui: &Ui, g: &Guide) -> El {
         return e;
     }
     let (t, c) = if g.description.trim().is_empty() { ("Add a description".to_string(), ui.k.c.text_faint) } else { (g.description.clone(), ui.k.c.text_muted) };
-    text(t).key("guide-description").font(ui.lead()).color(c).wrap().cursor(Cursor::Text).on_press(|s: &mut App| s.focus_field(Field::GuideDescription))
+    text(t).key("guide-description").font(ui.k.ty.body).color(c).wrap().cursor(Cursor::Text).on_press(|s: &mut App| s.focus_field(Field::GuideDescription))
 }
 
 fn meta(ui: &Ui, g: &Guide) -> El {
-    let mut r = row().gap(8.0).center_y().flex_wrap();
+    let mut r = row().gap(12.0).center_y().flex_wrap();
     if g.recording {
-        r = r.child(
-            row()
-                .gap(6.0)
-                .center_y()
-                .px(8.0)
-                .py(3.0)
-                .radius(10.0)
-                .fill(theme::recording().alpha(0.14))
-                .child(el().size(6.0, 6.0).radius(3.0).fill(theme::recording()))
-                .child(text("Recording…").font(ui.k.ty.small_medium).color(theme::recording())),
-        );
+        r = r.child(common::status(ui, theme::recording(), "Recording"));
     }
-    r = r.child(text(format!("{} · edited {}", plural(g.action_count(), "step", "steps"), ago(g.updated, ui.s.wall))).font(ui.k.ty.small).color(ui.k.c.text_muted));
+    r = r.child(text(format!("{} · edited {}", plural(g.action_count(), "step", "steps"), ago(g.updated, ui.s.wall))).font(ui.description()).color(ui.k.c.text_muted));
     for sop in ui.s.lib.sops_using(&g.id) {
         let id = sop.id.clone();
         r = r.child(
@@ -141,14 +128,11 @@ fn meta(ui: &Ui, g: &Guide) -> El {
                 .key(format!("used-in-{}", sop.id))
                 .gap(5.0)
                 .center_y()
-                .px(8.0)
-                .py(3.0)
-                .radius(10.0)
-                .fill(ui.accent_soft())
                 .cursor(Cursor::Pointer)
+                .help("Open the SOP")
                 .on_press(move |s: &mut App| s.go(Screen::Sop(id.clone())))
-                .child(ico(ui, &theme::SOP, 12.0, ui.accent()))
-                .child(text(sop.title.clone()).font(ui.k.ty.small_medium).color(ui.accent())),
+                .child(ico(ui, &theme::SOP, 12.0, ui.k.c.icon_muted))
+                .child(text(sop.title.clone()).font(ui.description()).color(ui.k.c.text_muted)),
         );
     }
     r
@@ -163,9 +147,9 @@ fn shot(ui: &Ui, guide: &str, step: &Step) -> Option<El> {
     let mut frame = el()
         .key(format!("shot-{}", step.id))
         .size(w, h)
-        .radius(10.0)
-        .clip_rounded(10.0)
-        .border(1.0, ui.line())
+        .radius(ui.k.radius.lg)
+        .clip_rounded(ui.k.radius.lg)
+        .border(1.0, ui.k.c.border_weak)
         .fill(ui.k.c.layer_02)
         .child(el().w_full().h_full().pixels(&px));
     let at = |r: Rect| (r.x * w, r.y * h, r.w * w, r.h * h);
@@ -214,7 +198,8 @@ fn shot(ui: &Ui, guide: &str, step: &Step) -> Option<El> {
 
 fn step_controls(ui: &Ui, g: &Guide, i: usize, step: &Step) -> El {
     let (a, b, c, d, e) = (g.id.clone(), g.id.clone(), g.id.clone(), step.id.clone(), g.id.clone());
-    let mut r = row().gap(2.0).center_y();
+    let redacting = ui.s.redacting_step.as_deref() == Some(step.id.as_str());
+    let mut r = row().gap(2.0).center_y().group_opacity(if redacting { 1.0 } else { 0.0 }, 1.0);
     if step.image.is_some() {
         let sid = step.id.clone();
         let on = ui.s.redacting_step.as_deref() == Some(step.id.as_str());
@@ -278,8 +263,8 @@ fn step_card(ui: &Ui, g: &Guide, i: usize, step: &Step) -> El {
     match step.kind {
         StepKind::Action => {
             let n = g.step_number(i).unwrap_or(0);
-            let badge = row().size(28.0, 28.0).radius(14.0).center().fill(ui.accent()).child(text(n.to_string()).font(ui.k.ty.ui_medium).color(Color::WHITE));
-            let mut content = col().grow(1.0).shrink().gap(14.0).child(row().w_full().min_h(28.0).gap(12.0).center_y().child(step_body(ui, step, ui.step(), ui.k.c.text_base)).child(controls));
+            let badge = row().size(24.0, 24.0).radius(12.0).center().fill(ui.k.c.layer_02).child(text(n.to_string()).font(ui.k.ty.small_medium).color(ui.k.c.text_base));
+            let mut content = col().grow(1.0).shrink().min_w(0.0).gap(12.0).child(row().w_full().min_h(24.0).gap(12.0).center_y().child(step_body(ui, step, ui.step(), ui.k.c.text_base)).child(controls));
             if let Some(img) = shot(ui, &g.id, step) {
                 content = content.child(img);
             }
@@ -289,30 +274,32 @@ fn step_card(ui: &Ui, g: &Guide, i: usize, step: &Step) -> El {
                     row()
                         .gap(10.0)
                         .center_y()
-                        .child(text("Drag across anything private. Exports blur it for good.").font(ui.k.ty.small).color(ui.k.c.text_muted))
+                        .child(text("Drag over anything private").font(ui.description()).color(ui.k.c.text_muted))
                         .child(common::ghost(ui, "Clear redactions", None, move |s: &mut App| s.clear_redactions(&gid, &sid))),
                 );
             }
-            row().key(format!("step-{}", step.id)).w_full().gap(16.0).items_start().py(6.0).child(badge).child(content)
+            row().key(format!("step-{}", step.id)).w_full().gap(12.0).items_start().py(4.0).hover_group().child(badge).child(content)
         }
         StepKind::Tip | StepKind::Alert => {
             let tip = step.kind == StepKind::Tip;
             let tone = if tip { ui.k.c.success } else { ui.k.c.warning };
             row()
                 .key(format!("step-{}", step.id))
-                .w_full()
+                .hover_group()
                 .gap(12.0)
                 .items_start()
-                .padding(14.0)
+                .px(12.0)
+                .py(10.0)
+                .ml(36.0)
                 .radius(ui.k.radius.md)
                 .fill(tone.bg)
-                .border(1.0, tone.border)
-                .child(ico(ui, if tip { &theme::TIP } else { &theme::ALERT }, 18.0, tone.icon))
+                .child(ico(ui, if tip { &theme::TIP } else { &theme::ALERT }, 16.0, tone.icon).mt(2.0))
                 .child(step_body(ui, step, ui.step(), tone.fg))
                 .child(controls)
         }
         StepKind::Heading => row()
             .key(format!("step-{}", step.id))
+            .hover_group()
             .w_full()
             .gap(12.0)
             .center_y()
@@ -336,15 +323,10 @@ fn add_bar(ui: &Ui, g: &Guide) -> El {
     let id = g.id.clone();
     row()
         .key("add-bar")
-        .w_full()
-        .gap(4.0)
+        .gap(2.0)
         .center_y()
         .flex_wrap()
-        .padding(10.0)
-        .radius(ui.k.radius.lg)
-        .border(1.0, ui.line())
-        .fill(ui.card_fill())
-        .child(text("Add").font(ui.k.ty.small_medium).color(ui.k.c.text_faint).px(6.0))
+        .ml(32.0)
         .child(add("Step", &rune_kit::glyphs::PLUS, StepKind::Action))
         .child(add("Tip", &theme::TIP, StepKind::Tip))
         .child(add("Alert", &theme::ALERT, StepKind::Alert))
@@ -360,24 +342,28 @@ fn add_bar(ui: &Ui, g: &Guide) -> El {
         )
 }
 
-pub fn view(ui: &Ui, id: &str, layer: &mut Vec<El>) -> El {
+pub fn view(ui: &Ui, id: &str, layer: &mut Vec<El>) -> common::Page {
     let Some(g) = ui.s.lib.guide(id) else { return missing(ui) };
-    let mut steps = col().w_full().gap(18.0);
+    let mut steps = col().w_full().gap(20.0);
     if g.steps.is_empty() {
         steps = steps.child(common::empty(
             ui,
             &theme::IMAGE,
             if g.recording { "Waiting for your first click" } else { "No steps yet" },
-            if g.recording { "Do the task now. Each click shows up here as a step." } else { "Add steps below, or drag screenshots here." },
+            if g.recording { "Each click shows up here" } else { "Add a step, or drop screenshots here" },
             None,
         ));
     }
     for (i, step) in g.steps.iter().enumerate() {
         steps = steps.child(step_card(ui, g, i, step));
     }
-    let body = col().w_full().gap(24.0).child(meta(ui, g)).child(steps).child(add_bar(ui, g));
+    let head = col().w_full().gap(6.0).child(title_block(ui, g)).child(description_block(ui, g)).child(meta(ui, g).mt(4.0));
+    let body = col().w_full().max_w(common::CONTENT_W).px(common::ROW_PX).pt(8.0).gap(28.0).child(head).child(steps).child(add_bar(ui, g));
     let gid = g.id.clone();
-    page(ui, "guide", title_block(ui, g), Some(description_block(ui, g)), Some(header_actions(ui, g, layer)), body).on_drop_files(move |s: &mut App, files: &[std::path::PathBuf], _: &mut Tx| {
+    let actions = header_actions(ui, g, layer);
+    let mut page = pane(ui, "guide", "Guides", true, actions, body);
+    page.body = page.body.on_drop_files(move |s: &mut App, files: &[std::path::PathBuf], _: &mut Tx| {
         s.send(crate::worker::Cmd::Import { guide: gid.clone(), files: files.to_vec() });
-    })
+    });
+    page
 }

@@ -67,7 +67,6 @@ fn first_sop(s: &App) -> Screen {
 type Scene = (&'static str, fn(&mut App));
 
 pub static SCENES: &[Scene] = &[
-    ("home", |s| load(s)),
     ("guides", |s| {
         load(s);
         s.screen = Screen::Guides;
@@ -118,12 +117,20 @@ pub static SCENES: &[Scene] = &[
         s.screen = first_guide(s);
         if let Screen::Guide(id) = &s.screen {
             s.desktop = Desktop::Recording { guide: id.clone(), paused: false };
+            let mut session = crate::state::Session::new();
+            session.started -= std::time::Duration::from_secs(83);
+            session.last_step = Some("Click \"Save\"".into());
+            s.session = Some(session);
         }
     }),
     ("permissions", |s| {
         load(s);
         mac_permissions(s);
         s.modal = Some(Modal::Permissions);
+    }),
+    ("shortcuts", |s| {
+        load(s);
+        s.modal = Some(Modal::Shortcuts);
     }),
     ("empty", |s| {
         s.loaded = true;

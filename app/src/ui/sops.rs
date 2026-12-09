@@ -4,85 +4,76 @@ use rune::{Cursor, El, col, row, text};
 use rune_kit::TextInput;
 
 use super::Ui;
-use super::common::{self, ico, page};
+use super::common::{self, pane};
 use crate::state::{App, Screen};
 use crate::theme;
 
-fn sop_row(ui: &Ui, sop: &Sop, first: bool) -> El {
+fn sop_row(ui: &Ui, sop: &Sop) -> El {
     let id = sop.id.clone();
-    let mut sub = vec![format!("v{}", sop.version)];
+    let mut sub = Vec::new();
+    if !sop.code.is_empty() {
+        sub.push(sop.code.clone());
+    }
+    sub.push(format!("v{}", sop.version));
     if !sop.owner.is_empty() {
         sub.push(sop.owner.clone());
     }
-    let n = sop.guide_ids().count();
-    sub.push(common::plural(n, "guide", "guides"));
-    sub.push(format!("edited {}", ago(sop.updated, ui.s.wall)));
-    let mut r = row()
+    sub.push(common::plural(sop.guide_ids().count(), "guide", "guides"));
+    row()
         .key(format!("sop-row-{}", sop.id))
         .w_full()
-        .gap(14.0)
+        .min_h(56.0)
+        .px(common::ROW_PX)
+        .py(8.0)
+        .gap(12.0)
         .center_y()
-        .px(18.0)
-        .py(14.0)
+        .radius(ui.k.radius.md)
         .hover(ui.k.c.surface_hover)
         .cursor(Cursor::Pointer)
         .role("link")
         .label(sop.title.clone())
         .focusable(true)
         .on_press(move |s: &mut App| s.go(Screen::Sop(id.clone())))
-        .child(common::icon_tile(ui, &theme::SOP, ui.accent(), 34.0))
         .child(
             col()
                 .grow(1.0)
                 .shrink()
+                .min_w(0.0)
                 .gap(3.0)
-                .child(
-                    row()
-                        .gap(8.0)
-                        .center_y()
-                        .child(text(sop.title.clone()).font(ui.k.ty.ui_medium).color(ui.k.c.text_strong).truncate())
-                        .child(if sop.code.is_empty() { rune::el() } else { text(sop.code.clone()).font(ui.k.ty.small).color(ui.k.c.text_faint) }),
-                )
-                .child(text(sub.join(" · ")).font(ui.k.ty.small).color(ui.k.c.text_muted).truncate()),
+                .child(text(sop.title.clone()).font(ui.k.ty.ui_medium).color(ui.k.c.text_base).truncate())
+                .child(text(sub.join(" · ")).font(ui.description()).color(ui.k.c.text_muted).truncate()),
         )
-        .child(common::status_badge(ui, sop.status))
-        .child(ico(ui, &rune_kit::glyphs::CHEVRON_RIGHT, 14.0, ui.k.c.icon_faint));
-    if !first {
-        r = r.border_sides([1.0, 0.0, 0.0, 0.0], ui.line());
-    }
-    r
+        .child(common::status_tag(ui, sop.status))
+        .child(text(ago(sop.updated, ui.s.wall)).font(ui.description()).color(ui.k.c.text_faint).w(64.0).align(rune::Align::End))
 }
 
-pub fn view(ui: &Ui, _layer: &mut Vec<El>) -> El {
+pub fn view(ui: &Ui, _layer: &mut Vec<El>) -> common::Page {
     let s = ui.s;
     let query = s.sop_search.text.trim();
     let hits = search::sops(&s.lib.sops, query);
-    let actions = common::primary(ui, "New SOP", Some(&rune_kit::glyphs::PLUS), |s: &mut App| s.open_new_sop(Vec::new()));
-    let body = if s.lib.sops.is_empty() {
-        common::empty(
+    if s.lib.sops.is_empty() {
+        let body = common::empty(
             ui,
             &theme::SOP,
-            "Standardise how work gets done",
-            "An SOP wraps your guides with purpose, scope, owners and an approval trail. Start from a template.",
-            Some(common::primary(ui, "Create your first SOP", Some(&rune_kit::glyphs::PLUS), |s: &mut App| s.open_new_sop(Vec::new()))),
-        )
+            "No SOPs yet",
+            "Bundle guides into a procedure with an owner and approvals",
+            Some(common::primary(ui, "New SOP", Some(&rune_kit::glyphs::PLUS), |s: &mut App| s.open_new_sop(Vec::new())).key("sops-first")),
+        );
+        return pane(ui, "sops", "SOPs", false, Vec::new(), body);
+    }
+    let search_box = TextInput::new(&s.sop_search)
+        .placeholder("Search")
+        .leading_icon(&rune_kit::glyphs::SEARCH)
+        .height(28.0)
+        .width(Some(200.0))
+        .on_edit(|s: &mut App| &mut s.sop_search)
+        .build(ui.k)
+        .key("sop-search");
+    let new = common::secondary(ui, "New SOP", Some(&rune_kit::glyphs::PLUS), |s: &mut App| s.open_new_sop(Vec::new())).key("sops-new");
+    let body = if hits.is_empty() {
+        common::empty(ui, &rune_kit::glyphs::SEARCH, "Nothing matches", &format!("No SOP mentions “{query}”"), None)
     } else {
-        let search_box = TextInput::new(&s.sop_search)
-            .placeholder("Search SOPs")
-            .leading_icon(&rune_kit::glyphs::SEARCH)
-            .clear_button()
-            .width(Some(300.0))
-            .on_edit(|s: &mut App| &mut s.sop_search)
-            .build(ui.k)
-            .key("sop-search");
-        let list = if hits.is_empty() {
-            common::empty(ui, &rune_kit::glyphs::SEARCH, "Nothing matches", &format!("No SOP mentions “{query}”."), None)
-        } else {
-            hits.iter()
-                .enumerate()
-                .fold(col().w_full().radius(ui.k.radius.lg).border(1.0, ui.line()).fill(ui.card_fill()).clip_rounded(ui.k.radius.lg), |c, (i, sop)| c.child(sop_row(ui, sop, i == 0)))
-        };
-        col().w_full().gap(16.0).child(search_box).child(list)
+        hits.iter().fold(col().key("sop-list").w_full().gap(2.0), |c, sop| c.child(sop_row(ui, sop)))
     };
-    page(ui, "sops", common::title(ui, "Standard operating procedures"), Some(common::subtitle(ui, "Owned, versioned and approved — built from your guides.")), Some(actions), body)
+    pane(ui, "sops", "SOPs", false, vec![search_box, new], body)
 }

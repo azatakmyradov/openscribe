@@ -442,6 +442,31 @@ fn run_tap(tx: Sender<Raw>, ready: Sender<Result<RunLoopHandle, String>>, stoppi
     drop(state);
 }
 
+pub fn notches() -> Vec<crate::Notch> {
+    let Some(mtm) = objc2::MainThreadMarker::new().filter(|_| objc2::available!(macos = 12.0)) else { return Vec::new() };
+    let screens = objc2_app_kit::NSScreen::screens(mtm);
+    // AppKit counts up from the bottom of the first screen; the rest of OpenScribe counts down.
+    let Some(first) = screens.firstObject() else { return Vec::new() };
+    let base = first.frame().origin.y + first.frame().size.height;
+    screens
+        .iter()
+        .filter_map(|screen| {
+            let top = screen.safeAreaInsets().top;
+            let (frame, left, right) = (screen.frame(), screen.auxiliaryTopLeftArea(), screen.auxiliaryTopRightArea());
+            if top <= 0.0 || left.size.width <= 0.0 || right.size.width <= 0.0 {
+                return None;
+            }
+            let start = left.origin.x + left.size.width;
+            Some(crate::Notch {
+                screen: Bounds { x: frame.origin.x, y: base - (frame.origin.y + frame.size.height), w: frame.size.width, h: frame.size.height },
+                left: start - frame.origin.x,
+                width: (right.origin.x - start).max(0.0),
+                height: top,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

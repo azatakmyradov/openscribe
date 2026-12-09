@@ -18,9 +18,9 @@ impl Template {
     }
     pub fn blurb(self) -> &'static str {
         match self {
-            Template::Standard => "Purpose, scope, roles, procedure and references.",
-            Template::Quick => "A one-task checklist with prerequisites.",
-            Template::Onboarding => "Get someone set up, with a first-week plan.",
+            Template::Standard => "Purpose, scope, roles, steps",
+            Template::Quick => "One task, as a checklist",
+            Template::Onboarding => "Set someone up, week one",
         }
     }
 }

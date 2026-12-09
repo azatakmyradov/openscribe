@@ -36,7 +36,7 @@ pub fn start(media: &Path, sessions: &Arc<Sessions>, inbox: &Inbox) -> Result<Se
     let published = Arc::new(Mutex::new(()));
     let publishing = published.lock().unwrap_or_else(PoisonError::into_inner);
     let wait = published.clone();
-    let recorder = Recorder::start(skip, vec![shortcut("R"), shortcut("P")], move |a| {
+    let recorder = Recorder::start(skip, vec![shortcut("R"), shortcut("P"), shortcut("O")], move |a| {
         drop(wait.lock());
         deliver(&out, &media, &gid, &titled, a);
     })?;

@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use openscribe_core::capture::Capture;
 use openscribe_core::export::Format;
@@ -17,7 +18,6 @@ use crate::worker::{Cmd, Desktop, Inbox, Msg, Ready};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Screen {
-    Home,
     Guides,
     Guide(Id),
     Sops,
@@ -29,7 +29,6 @@ pub enum Screen {
 impl Screen {
     pub fn name(&self) -> &'static str {
         match self {
-            Screen::Home => "Home",
             Screen::Guides => "Guides",
             Screen::Guide(_) => "Guide editor",
             Screen::Sops => "SOPs",
@@ -92,6 +91,42 @@ pub enum Modal {
     AddGuides { sop: Id, section: Id, picked: Vec<Id> },
     Connect,
     Permissions,
+    Shortcuts,
+}
+
+pub struct Session {
+    pub started: Instant,
+    pub paused_since: Option<Instant>,
+    pub paused_total: Duration,
+    pub last_step: Option<String>,
+}
+
+impl Session {
+    pub fn new() -> Session {
+        Session { started: Instant::now(), paused_since: None, paused_total: Duration::ZERO, last_step: None }
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        let now = Instant::now();
+        let paused = self.paused_total + self.paused_since.map_or(Duration::ZERO, |p| now.saturating_duration_since(p));
+        now.saturating_duration_since(self.started).saturating_sub(paused)
+    }
+
+    pub fn set_paused(&mut self, paused: bool) {
+        match (paused, self.paused_since) {
+            (true, None) => self.paused_since = Some(Instant::now()),
+            (false, Some(since)) => {
+                self.paused_total += Instant::now().saturating_duration_since(since);
+                self.paused_since = None;
+            }
+            _ => {}
+        }
+    }
+}
+
+pub fn clock(d: Duration) -> String {
+    let s = d.as_secs();
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{:02}:{:02}", s / 60, s % 60) }
 }
 
 pub struct Notice {
@@ -151,6 +186,11 @@ pub struct App {
     pub desktop_supported: bool,
     pub permissions_needed: bool,
     pub permissions: Permissions,
+    pub session: Option<Session>,
+    pub hud_second: u64,
+    pub close_to_tray: bool,
+    pub show_hud: bool,
+    pub island_open: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,7 +213,7 @@ pub const NOTICE_SECS: f64 = 5.0;
 
 pub fn init() -> App {
     App {
-        screen: Screen::Home,
+        screen: Screen::Guides,
         history: Vec::new(),
         lib: Library::default(),
         loaded: false,
@@ -207,6 +247,11 @@ pub fn init() -> App {
         desktop_supported: openscribe_native::SUPPORTED,
         permissions_needed: cfg!(target_os = "macos"),
         permissions: Permissions { accessibility: false, screen_recording: false },
+        session: None,
+        hud_second: 0,
+        close_to_tray: true,
+        show_hud: true,
+        island_open: false,
     }
 }
 
@@ -245,6 +290,8 @@ impl App {
             "dark" => ThemePref::Dark,
             _ => ThemePref::System,
         };
+        self.close_to_tray = r.close_to_tray;
+        self.show_hud = r.show_hud;
         self.loaded = true;
         let interrupted: Vec<Id> = self.lib.guides.iter().filter(|g| g.recording).map(|g| g.id.clone()).collect();
         for id in interrupted {
@@ -261,6 +308,7 @@ impl App {
 
     pub fn start_recording(&mut self, tx: &mut Tx) {
         self.menu = None;
+        self.island_open = false;
         if self.recording().is_some() {
             return;
         }
@@ -273,12 +321,19 @@ impl App {
         }
         if self.permissions_needed && !self.permissions.all() {
             self.modal = Some(Modal::Permissions);
+            crate::shell::show_main();
             return;
         }
         self.modal = None;
         self.commit_edit();
         self.send(Cmd::Record);
-        tx.minimize();
+        if !crate::shell::tuck_main() {
+            tx.minimize();
+        }
+    }
+
+    pub fn toggle_recording(&mut self, tx: &mut Tx) {
+        if self.recording().is_some() { self.stop_recording(tx) } else { self.start_recording(tx) }
     }
 
     pub fn toggle_pause(&mut self) {
@@ -288,12 +343,32 @@ impl App {
     }
 
     pub fn stop_recording(&mut self, tx: &mut Tx) {
-        if self.recording().is_none() {
-            return;
-        }
+        let Some((guide, _)) = self.recording() else { return };
+        let guide = guide.clone();
         self.send(Cmd::StopRecording);
-        if let Some(key) = tx.window_key().map(str::to_owned) {
+        self.modal = None;
+        self.go(Screen::Guide(guide));
+        if !crate::shell::show_main()
+            && let Some(key) = tx.window_key().map(str::to_owned)
+        {
             tx.focus_window(key);
+        }
+    }
+
+    fn track_session(&mut self, next: &Desktop) {
+        match (&self.desktop, next) {
+            (Desktop::Idle, Desktop::Recording { paused, .. }) => {
+                let mut session = Session::new();
+                session.set_paused(*paused);
+                self.session = Some(session);
+                self.hud_second = 0;
+            }
+            (Desktop::Recording { .. }, Desktop::Recording { paused, .. }) => {
+                if let Some(session) = &mut self.session {
+                    session.set_paused(*paused);
+                }
+            }
+            (_, Desktop::Idle) => self.session = None,
         }
     }
 
@@ -343,7 +418,7 @@ impl App {
                 return;
             }
         }
-        self.screen = Screen::Home;
+        self.screen = Screen::Guides;
     }
 
     pub fn toggle_menu(&mut self, key: &str) {
@@ -425,6 +500,11 @@ impl App {
             self.back();
         }
         self.notify(format!("Deleted “{}”", g.title), None);
+    }
+
+    fn discard_empty(&mut self, id: &str) {
+        self.delete_guide(id);
+        self.notify("Nothing was recorded", Some("No clicks were captured, so no guide was saved.".into()));
     }
 
     pub fn add_step(&mut self, guide: &str, after: Option<usize>, kind: StepKind) {
@@ -728,6 +808,16 @@ impl App {
         }
     }
 
+    pub fn set_close_to_tray(&mut self, on: bool) {
+        self.close_to_tray = on;
+        self.send(Cmd::Setting("close_to_tray", if on { "on" } else { "off" }.into()));
+    }
+
+    pub fn set_show_hud(&mut self, on: bool) {
+        self.show_hud = on;
+        self.send(Cmd::Setting("show_hud", if on { "on" } else { "off" }.into()));
+    }
+
     pub fn set_theme(&mut self, t: ThemePref) {
         self.theme = t;
         let v = match t {
@@ -779,7 +869,10 @@ impl App {
                     (n, f) => self.notify(format!("Added {n} steps"), Some(format!("{f} file(s) weren't PNG or JPEG images."))),
                 }
             }
-            Msg::Desktop(d) => self.desktop = d,
+            Msg::Desktop(d) => {
+                self.track_session(&d);
+                self.desktop = d;
+            }
             Msg::Retitle { guide, title, only_if } => {
                 if self.lib.guide(&guide).is_some_and(|g| g.title == only_if) {
                     self.update_guide(&guide, |g| g.title = title);
@@ -801,11 +894,21 @@ impl App {
                 }
                 self.notify("Recording", Some(format!("Capturing “{title}”")));
             }
-            Capture::Step { guide, step } => self.update_guide(&guide, |g| {
-                let at = step.at.and_then(|t| g.steps.iter().position(|s| s.at.is_some_and(|a| a > t)));
-                g.steps.insert(at.unwrap_or(g.steps.len()), step);
-            }),
+            Capture::Step { guide, step } => {
+                let ours = self.recording().is_some_and(|(g, _)| *g == guide);
+                if let Some(session) = self.session.as_mut().filter(|_| ours) {
+                    session.last_step = Some(step.text.clone());
+                }
+                self.update_guide(&guide, |g| {
+                    let at = step.at.and_then(|t| g.steps.iter().position(|s| s.at.is_some_and(|a| a > t)));
+                    g.steps.insert(at.unwrap_or(g.steps.len()), step);
+                });
+            }
             Capture::Finished { guide } => {
+                if self.lib.guide(&guide).is_some_and(|g| g.steps.is_empty()) {
+                    self.discard_empty(&guide);
+                    return;
+                }
                 let mut n = 0;
                 self.update_guide(&guide, |g| {
                     g.recording = false;

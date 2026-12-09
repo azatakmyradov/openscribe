@@ -16,7 +16,6 @@ fn close(s: &mut App) {
 fn footer(ui: &Ui, confirm: El) -> El {
     row()
         .w_full()
-        .padding(16.0)
         .gap(8.0)
         .justify_end()
         .child(Button::new("Cancel").variant(ButtonVariant::Ghost).on_press(close).build(ui.k).key("dialog-cancel"))
@@ -36,7 +35,7 @@ fn report(ui: &Ui, r: &Report, layer: &mut Vec<El>) {
         .build(ui.k)
         .key("report-kind");
     let (title_ph, body_ph) = match r.kind {
-        FeedbackKind::Bug => ("Export button does nothing", "What happened, and what did you expect? Steps to reproduce help a lot."),
+        FeedbackKind::Bug => ("Export button does nothing", "What happened?"),
         FeedbackKind::Idea => ("Let me reorder steps by dragging", "What would this help you do?"),
         FeedbackKind::Question => ("How do I share a guide with my team?", "What are you trying to do?"),
     };
@@ -65,7 +64,6 @@ fn report(ui: &Ui, r: &Report, layer: &mut Vec<El>) {
         .key("report-body");
     let diag = Checkbox::new(r.diagnostics)
         .label("Attach diagnostics")
-        .description("App version, OS, the screen you're on and library counts. Never your guides.")
         .on_toggle(|s: &mut App| {
             if let Some(Modal::Report(r)) = &mut s.modal {
                 r.diagnostics = !r.diagnostics;
@@ -80,11 +78,9 @@ fn report(ui: &Ui, r: &Report, layer: &mut Vec<El>) {
         .child(kind)
         .child(FormField::new().label("Title").error_opt(error).control(title).build(ui.k))
         .child(FormField::new().label("Details").control(body).build(ui.k))
-        .child(diag)
-        .child(text(format!("Filed from: {}", ui.s.screen.name())).font(ui.k.ty.small).color(ui.k.c.text_faint));
+        .child(diag);
     let submit = Button::new("Save report").variant(ButtonVariant::Submit).on_press(|s: &mut App| s.submit_report()).build(ui.k).key("report-submit");
     Dialog::new("report", "Report an issue")
-        .description("Saved to your Feedback inbox. Send it to GitHub from there whenever you like.")
         .width(520.0)
         .fit()
         .body_padded(true)
@@ -142,7 +138,7 @@ fn new_sop(ui: &Ui, n: &crate::state::NewSop, layer: &mut Vec<El>) {
         form = form.child(row().gap(8.0).center_y().child(ico(ui, &theme::GUIDE, 14.0, ui.accent())).child(text(format!("Procedure: {}", names.join(", "))).font(ui.k.ty.small).color(ui.k.c.text_muted).wrap()));
     }
     let submit = Button::new("Create SOP").variant(ButtonVariant::Submit).on_press(|s: &mut App| s.create_sop()).build(ui.k).key("sop-create");
-    Dialog::new("new-sop", "New SOP").description("Pick a template. You can add, remove and reorder sections later.").width(520.0).fit().body_padded(true).open(true).on_close(close).child(form).footer(footer(ui, submit)).build(ui.k, layer);
+    Dialog::new("new-sop", "New SOP").width(520.0).fit().body_padded(true).open(true).on_close(close).child(form).footer(footer(ui, submit)).build(ui.k, layer);
 }
 
 fn add_guides(ui: &Ui, sop: &str, section: &str, picked: &[String], layer: &mut Vec<El>) {
@@ -196,7 +192,7 @@ fn add_guides(ui: &Ui, sop: &str, section: &str, picked: &[String], layer: &mut 
         .build(ui.k)
         .key("guides-apply");
     Dialog::new("add-guides", "Guides in this procedure")
-        .description("Click guides in the order they should run. Click again to remove.")
+        .description("Pick in run order")
         .width(540.0)
         .height(520.0)
         .body_padded(true)
@@ -248,9 +244,9 @@ fn connect(ui: &Ui, layer: &mut Vec<El>) {
     let body = col()
         .w_full()
         .gap(16.0)
-        .child(step(1, "Load the extension", "In Chrome, Edge or Brave open chrome://extensions, turn on Developer mode, choose Load unpacked and pick the extension folder from OpenScribe.".into()))
-        .child(step(2, "Pair it", format!("Open the extension, paste the pairing token from Settings and keep the port at {port}.")))
-        .child(step(3, "Record", "Press Start capture, do the task once, then Stop. Steps appear here live as you click.".into()))
+        .child(step(1, "Load the extension", "chrome://extensions → Developer mode → Load unpacked".into()))
+        .child(step(2, "Pair it", format!("Paste the token. Port {port}")))
+        .child(step(3, "Record", "Steps appear here as you click".into()))
         .child(
             row()
                 .gap(8.0)
@@ -260,20 +256,19 @@ fn connect(ui: &Ui, layer: &mut Vec<El>) {
                         .icon(&rune_kit::glyphs::COPY)
                         .on_press(|s: &mut App, tx: &mut rune::Tx| {
                             tx.copy(s.token.clone());
-                            s.notify("Token copied", Some("Paste it into the extension's popup.".into()));
+                            s.notify("Token copied", None);
                         })
                         .build(ui.k)
                         .key("connect-copy"),
                 ),
         );
-    let done = Button::new("Done").variant(ButtonVariant::Submit).on_press(close).build(ui.k).key("connect-done");
-    Dialog::new("connect", "Capture from your browser").description("Every click becomes a step with a screenshot. Typing into password fields is never recorded.").width(520.0).fit().body_padded(true).open(true).on_close(close).child(body).footer(row().w_full().padding(16.0).justify_end().child(done)).build(ui.k, layer);
+    Dialog::new("connect", "Record in your browser").width(460.0).fit().body_padded(true).open(true).on_close(close).child(body).build(ui.k, layer);
 }
 
 pub fn permission_row(ui: &Ui, p: Permission, granted: bool) -> El {
     let (title, why) = match p {
-        Permission::Accessibility => ("Accessibility", "Lets OpenScribe notice your clicks and read the name of what you clicked, so steps say “Click Save”."),
-        Permission::ScreenRecording => ("Screen Recording", "Lets OpenScribe take a screenshot for each step. macOS may ask you to reopen OpenScribe afterwards."),
+        Permission::Accessibility => ("Accessibility", "Notices clicks and what you clicked"),
+        Permission::ScreenRecording => ("Screen Recording", "A screenshot for each step"),
     };
     let status: El = if granted {
         Badge::new("Allowed").variant(BadgeVariant::Success).build(ui.k)
@@ -289,7 +284,7 @@ pub fn permission_row(ui: &Ui, p: Permission, granted: bool) -> El {
         .w_full()
         .gap(12.0)
         .center_y()
-        .child(common::icon_tile(ui, &theme::SHIELD, if granted { ui.k.c.success.icon } else { ui.k.c.warning.icon }, 36.0))
+        .child(common::icon_tile(ui, &theme::SHIELD, if granted { ui.k.c.success.icon } else { ui.k.c.warning.icon }, 32.0))
         .child(col().grow(1.0).shrink().gap(3.0).child(text(title).font(ui.k.ty.ui_medium).color(ui.k.c.text_strong)).child(text(why).font(ui.k.ty.small).color(ui.k.c.text_muted).wrap()))
         .child(status)
 }
@@ -309,7 +304,7 @@ fn permissions(ui: &Ui, layer: &mut Vec<El>) {
         .build(ui.k)
         .key("permissions-start");
     Dialog::new("permissions", "Allow OpenScribe to record")
-        .description("macOS asks once. OpenScribe only watches while you're recording and never reads what you type into password fields.")
+        .description("Only while recording. Passwords are never read.")
         .width(520.0)
         .fit()
         .body_padded(true)
@@ -329,5 +324,60 @@ pub fn view(ui: &Ui, layer: &mut Vec<El>) {
         Some(Modal::Confirm(c)) => confirm(ui, c, layer),
         Some(Modal::Connect) => connect(ui, layer),
         Some(Modal::Permissions) => permissions(ui, layer),
+        Some(Modal::Shortcuts) => shortcuts(ui, layer),
     }
+}
+
+pub fn keycaps(ui: &Ui, keys: &[&str]) -> El {
+    keys.iter().fold(row().gap(4.0).center_y(), |r, k| {
+        r.child(
+            row()
+                .h(24.0)
+                .min_w(24.0)
+                .px(7.0)
+                .center()
+                .radius(6.0)
+                .fill(ui.k.c.layer_02)
+                .border(1.0, ui.k.c.border_strong)
+                .child(text(k.to_string()).font(ui.k.ty.small_medium).color(ui.k.c.text_base)),
+        )
+    })
+}
+
+fn shortcuts(ui: &Ui, layer: &mut Vec<El>) {
+    let group = |scope: crate::keys::Scope, title: &str, blurb: &str| {
+        let mut list = col().w_full().radius(ui.k.radius.md).border(1.0, ui.line()).clip_rounded(ui.k.radius.md);
+        for (i, sc) in crate::keys::ALL.iter().filter(|x| x.scope == scope).enumerate() {
+            let mut r = row()
+                .w_full()
+                .gap(12.0)
+                .center_y()
+                .px(14.0)
+                .py(9.0)
+                .child(text(sc.what).font(ui.k.ty.ui).color(ui.k.c.text_base).grow(1.0).shrink())
+                .child(keycaps(ui, sc.keys));
+            if i > 0 {
+                r = r.border_sides([1.0, 0.0, 0.0, 0.0], ui.line());
+            }
+            list = list.child(r);
+        }
+        col()
+            .w_full()
+            .gap(8.0)
+            .child(row().gap(8.0).center_y().child(text(title.to_string()).font(ui.k.ty.ui_medium).color(ui.k.c.text_strong)).child(text(blurb.to_string()).font(ui.k.ty.small).color(ui.k.c.text_muted)))
+            .child(list)
+    };
+    let body = col()
+        .w_full()
+        .gap(18.0)
+        .child(group(crate::keys::Scope::Anywhere, "Anywhere", "any app"))
+        .child(group(crate::keys::Scope::InApp, "In OpenScribe", ""));
+    Dialog::new("shortcuts", "Keyboard shortcuts")
+        .width(500.0)
+        .fit()
+        .body_padded(true)
+        .open(true)
+        .on_close(close)
+        .child(body)
+        .build(ui.k, layer);
 }

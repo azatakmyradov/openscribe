@@ -5,11 +5,15 @@ use rune_kit::{Kit, PaletteSeed};
 pub fn kit(dark: bool) -> Kit {
     let c = |s: &str| hex(s).unwrap_or(Color::BLACK);
     let seed = if dark {
-        PaletteSeed { bg: c("#0f0f12"), fg: c("#ededf0"), accent: c("#8b85ff") }
+        PaletteSeed { bg: c("#18181a"), fg: c("#ededed"), accent: c("#8b85ff") }
     } else {
-        PaletteSeed { bg: c("#fbfbfc"), fg: c("#18181b"), accent: c("#4f46e5") }
+        PaletteSeed { bg: c("#ffffff"), fg: c("#171717"), accent: c("#4f46e5") }
     };
-    Kit::from_palette(seed)
+    let mut k = Kit::from_palette(seed);
+    let deep = if dark { c("#0f0f10") } else { c("#f6f6f6") };
+    k.c.bg_deep = deep;
+    k.c.page = deep;
+    k
 }
 
 pub fn accent(dark: bool) -> Color {
@@ -30,7 +34,6 @@ macro_rules! icon {
     };
 }
 
-icon!(HOME, "os-home", r#"<path d="M2.75 7L8 2.75L13.25 7V13.25H9.75V9.75H6.25V13.25H2.75Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" fill="none"/>"#);
 icon!(GUIDE, "os-guide", r#"<rect x="3" y="2.25" width="10" height="11.5" rx="1.75" stroke="currentColor" stroke-width="1.25" fill="none"/><path d="M5.75 5.5H10.25M5.75 8H10.25M5.75 10.5H8.25" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>"#);
 icon!(SOP, "os-sop", r#"<rect x="3" y="3" width="10" height="10.75" rx="1.75" stroke="currentColor" stroke-width="1.25" fill="none"/><path d="M6 2.25H10V4H6Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" fill="none"/><path d="M5.75 9L7.25 10.5L10.25 7.25" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#);
 icon!(FEEDBACK, "os-feedback", r#"<path d="M2.75 4.25C2.75 3.42 3.42 2.75 4.25 2.75H11.75C12.58 2.75 13.25 3.42 13.25 4.25V9.75C13.25 10.58 12.58 11.25 11.75 11.25H6.5L3.75 13.5V11.25C3.2 11.25 2.75 10.8 2.75 10.25Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" fill="none"/>"#);
@@ -51,9 +54,6 @@ icon!(ALERT, "os-alert", r#"<path d="M7.1 3.1C7.5 2.4 8.5 2.4 8.9 3.1L13.6 11.4C
 icon!(HEADING, "os-heading", r#"<path d="M4 3V13M12 3V13M4 8H12" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#);
 icon!(REDACT, "os-redact", r#"<rect x="2.25" y="4.25" width="11.5" height="7.5" rx="1.5" stroke="currentColor" stroke-width="1.25" fill="none"/><path d="M4.5 9.5L7 6.5M7.5 9.5L10 6.5M10.5 9.5L12 7.75" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>"#);
 icon!(LINK, "os-link", r#"<path d="M9.75 2.75H13.25V6.25M13 3L7.75 8.25M11.5 9.25V12C11.5 12.69 10.94 13.25 10.25 13.25H4C3.31 13.25 2.75 12.69 2.75 12V5.75C2.75 5.06 3.31 4.5 4 4.5H6.75" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#);
-icon!(PLUG, "os-plug", r#"<path d="M5.75 2.5V5M10.25 2.5V5M4 5H12V7.25C12 9.46 10.21 11.25 8 11.25S4 9.46 4 7.25ZM8 11.25V13.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#);
 icon!(BACK, "os-back", r#"<path d="M12.75 8H3.5M7.25 4.25L3.5 8L7.25 11.75" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#);
 icon!(MORE, "os-more", r#"<circle cx="3.75" cy="8" r="1.15" fill="currentColor"/><circle cx="8" cy="8" r="1.15" fill="currentColor"/><circle cx="12.25" cy="8" r="1.15" fill="currentColor"/>"#);
 icon!(DUPLICATE, "os-duplicate", r#"<rect x="5.25" y="5.25" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.25" fill="none"/><path d="M10.75 5.25V4C10.75 3.31 10.19 2.75 9.5 2.75H4C3.31 2.75 2.75 3.31 2.75 4V9.5C2.75 10.19 3.31 10.75 4 10.75H5.25" stroke="currentColor" stroke-width="1.25" fill="none"/>"#);
-icon!(PEN, "os-pen", r#"<path d="M10.25 3.25L12.75 5.75L6 12.5L3 13L3.5 10Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" fill="none"/>"#);
-icon!(SPARK, "os-spark", r#"<path d="M8 2.25L9.2 6.8L13.75 8L9.2 9.2L8 13.75L6.8 9.2L2.25 8L6.8 6.8Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/>"#);
