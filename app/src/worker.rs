@@ -26,7 +26,7 @@ pub enum Cmd {
     Record,
     Pause(bool),
     StopRecording,
-    Flush(Sender<()>),
+    Shutdown(Sender<()>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -189,12 +189,19 @@ fn run(data: PathBuf, inbox: Inbox, rx: Receiver<Cmd>) {
             Cmd::Record => {}
             Cmd::Pause(paused) => {
                 if let Some(session) = &desktop {
-                    session.set_paused(paused);
                     sessions.set_paused(paused);
-                    inbox.push(Msg::Desktop(Desktop::Recording { guide: session.guide.clone(), paused }));
+                    if session.set_paused(paused) {
+                        inbox.push(Msg::Desktop(Desktop::Recording { guide: session.guide.clone(), paused }));
+                    } else {
+                        inbox.push(Msg::Error(format!("Recording didn't {} in time. Try again.", if paused { "pause" } else { "resume" })));
+                    }
                 }
             }
-            Cmd::Flush(done) => {
+            Cmd::Shutdown(done) => {
+                if let Some(session) = desktop.take() {
+                    desktop::stop(session, &sessions, &inbox);
+                }
+                drop(server.take());
                 let _ = done.send(());
             }
             Cmd::StopRecording => {

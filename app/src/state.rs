@@ -301,10 +301,9 @@ impl App {
     }
 
     pub fn shut_down(&mut self) {
-        self.send(Cmd::StopRecording);
-        let (done, flushed) = std::sync::mpsc::channel();
-        self.send(Cmd::Flush(done));
-        let _ = flushed.recv();
+        let (done, stopped) = std::sync::mpsc::channel();
+        self.send(Cmd::Shutdown(done));
+        let _ = stopped.recv();
         self.poll_inbox();
         self.commit_edit();
         self.worker = None;

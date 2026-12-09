@@ -114,6 +114,23 @@
     true,
   );
 
+  const firstEdit = new WeakMap();
+  const since = (el) => {
+    const at = firstEdit.get(el);
+    firstEdit.delete(el);
+    return at;
+  };
+
+  document.addEventListener(
+    'input',
+    (e) => {
+      if (!e.isTrusted) return;
+      const el = editHost(e.target) || e.target;
+      if (!firstEdit.has(el)) firstEdit.set(el, Date.now());
+    },
+    true,
+  );
+
   document.addEventListener(
     'change',
     (e) => {
@@ -122,7 +139,7 @@
       if (el.tagName === 'SELECT') {
         send('select', el, { value: clean(el.selectedOptions[0]?.innerText || el.value) });
       } else if (isTextField(el)) {
-        send('input', el, { value: isSensitive(el) ? '' : clean(el.value) });
+        send('input', el, { value: isSensitive(el) ? '' : clean(el.value), since: since(el) });
       }
     },
     true,
@@ -152,7 +169,8 @@
       if (!host || !editing.has(host)) return;
       const before = editing.get(host);
       editing.delete(host);
-      if (host.innerText !== before && clean(host.innerText)) send('input', host, { value: clean(host.innerText) });
+      const started = since(host);
+      if (host.innerText !== before && clean(host.innerText)) send('input', host, { value: clean(host.innerText), since: started });
     },
     true,
   );

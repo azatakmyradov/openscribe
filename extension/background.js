@@ -34,13 +34,21 @@ let queue = Promise.resolve();
 let lastShot = 0;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+let state = Promise.resolve();
+let covers = Promise.resolve();
+
+function update(guideId, change) {
+  const run = state.then(async () => {
+    const rec = await recording();
+    if (rec && rec.guideId === guideId) await setRecording(change(rec));
+  });
+  state = run.catch((e) => console.warn('OpenScribe:', e));
+  return run;
+}
+
 async function failed(rec, e) {
   console.warn('OpenScribe:', e);
-  const now = await recording();
-  if (!now || now.guideId !== rec.guideId) return;
-  if (e.status === 404) return setRecording(null);
-  now.failed = (now.failed || 0) + 1;
-  await setRecording(now);
+  await update(rec.guideId, (r) => (e.status === 404 ? null : { ...r, failed: (r.failed || 0) + 1 }));
 }
 
 function enqueue(rec, job) {
@@ -60,7 +68,7 @@ async function screenshot(rec, windowId, at, url) {
   lastShot = Date.now();
   try {
     const shot = await chrome.tabs.captureVisibleTab(windowId, { format: 'jpeg', quality: 88 });
-    return (await frontmost(rec, windowId, url)) ? shot : null;
+    return (await frontmost(rec, windowId, url)) ? { data: shot, at: lastShot } : null;
   } catch (e) {
     console.warn('OpenScribe: no screenshot', e);
     return null;
@@ -74,13 +82,8 @@ async function inject(tabId) {
 async function sendStep(rec, event, windowId) {
   const { at = Date.now(), ...step } = event;
   const shot = step.masks === undefined ? null : await screenshot(rec, windowId, at, step.url);
-  const saved = await api(`/v1/sessions/${rec.guideId}/steps`, { ...step, at, screenshot: shot || undefined, masks: shot ? step.masks : [] });
-  if (saved.paused) return;
-  const now = await recording();
-  if (now && now.guideId === rec.guideId) {
-    now.steps += 1;
-    await setRecording(now);
-  }
+  const saved = await api(`/v1/sessions/${rec.guideId}/steps`, { ...step, at, screenshot: shot?.data, shot_at: shot?.at, masks: shot ? step.masks : [] });
+  if (!saved.paused) await update(rec.guideId, (r) => ({ ...r, steps: r.steps + 1 }));
 }
 
 async function start(tabId) {
@@ -100,7 +103,8 @@ async function start(tabId) {
   return rec;
 }
 
-async function refreshCover() {
+async function postCover() {
+  await state;
   const rec = await recording();
   if (!rec) return;
   const tab = await chrome.tabs.get(rec.tabId).catch(() => null);
@@ -108,42 +112,46 @@ async function refreshCover() {
   try {
     await api(`/v1/sessions/${rec.guideId}/cover`, { covering: !!rec.injected && !!tab?.active && !!win?.focused });
   } catch (e) {
-    if (e.status === 404) await setRecording(null);
+    if (e.status === 404) await update(rec.guideId, () => null);
   }
+}
+
+function refreshCover() {
+  covers = covers.then(postCover).catch((e) => console.warn('OpenScribe:', e));
+  return covers;
 }
 
 async function stop() {
   const rec = await recording();
   if (!rec) return null;
   await queue;
+  await state;
   const done = (await recording()) || rec;
   try {
     await api(`/v1/sessions/${rec.guideId}/finish`, {});
   } catch (e) {
     if (e.status !== 404) throw new Error(`Couldn’t reach OpenScribe to finish the guide (${e.message}). Press Stop again once it’s open.`);
   }
-  await setRecording(null);
+  await update(rec.guideId, () => null);
   return done;
 }
 
-async function setInjected(injected) {
-  const rec = await recording();
-  if (!rec) return;
-  rec.injected = injected;
-  await setRecording(rec);
+async function setInjected(guideId, injected) {
+  await update(guideId, (r) => ({ ...r, injected }));
   await refreshCover();
 }
 
 chrome.tabs.onUpdated.addListener(async (tabId, info) => {
   const rec = await recording();
   if (!rec || rec.tabId !== tabId) return;
-  if (info.status === 'loading') await setInjected(false);
+  if (info.status === 'loading') await setInjected(rec.guideId, false);
   if (info.status === 'complete') {
     const ok = await inject(tabId).then(
       () => true,
       (e) => console.warn('OpenScribe: cannot record this page', e),
     );
-    if (ok) await setInjected(true);
+    const now = await chrome.tabs.get(tabId).catch(() => null);
+    if (ok && now?.status === 'complete') await setInjected(rec.guideId, true);
   }
 });
 

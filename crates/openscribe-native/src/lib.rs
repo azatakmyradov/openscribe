@@ -170,12 +170,10 @@ impl Recorder {
         Ok(Recorder { tx: Some(tx), hook: Some(hook), worker: Some(worker) })
     }
 
-    pub fn set_paused(&self, paused: bool) {
-        let Some(tx) = &self.tx else { return };
+    pub fn set_paused(&self, paused: bool) -> bool {
+        let Some(tx) = &self.tx else { return false };
         let (ack, reached) = mpsc::channel();
-        if tx.send(Raw::Pause(paused, Some(ack))).is_ok() {
-            let _ = reached.recv_timeout(PAUSE_ACK);
-        }
+        tx.send(Raw::Pause(paused, Some(ack))).is_ok() && reached.recv_timeout(PAUSE_ACK).is_ok()
     }
 }
 

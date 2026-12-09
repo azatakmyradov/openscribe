@@ -54,6 +54,8 @@ struct StepIn {
     #[serde(default)]
     masks: Vec<Box2>,
     at: Option<u64>,
+    since: Option<u64>,
+    shot_at: Option<u64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -106,15 +108,15 @@ fn now_ms() -> u64 {
 }
 
 impl Open {
-    fn paused_at(&self, at: u64) -> bool {
-        self.pauses.iter().any(|(start, end)| at >= *start && end.is_none_or(|e| at < e))
+    fn paused_during(&self, from: u64, to: u64) -> bool {
+        self.pauses.iter().any(|(start, end)| *start <= to && end.is_none_or(|e| e > from))
     }
 }
 
 enum Route {
     Missing,
     Paused,
-    Guide(Id),
+    Guide { guide: Id, keep_image: bool },
 }
 
 /// The browser sessions the server has open. While `attach_to` names a guide, new sessions add
@@ -159,13 +161,16 @@ impl Sessions {
         (session, joined)
     }
 
-    fn route(&self, session: &str, at: Option<u64>) -> Route {
+    fn route(&self, session: &str, input: &StepIn) -> Route {
         let o = self.lock();
-        match o.sessions.get(session) {
-            None => Route::Missing,
-            Some(Session { joined: Some(_), .. }) if o.paused_at(at.unwrap_or_else(now_ms)) => Route::Paused,
-            Some(Session { joined, .. }) => Route::Guide(joined.clone().unwrap_or_else(|| session.to_string())),
+        let Some(Session { joined, .. }) = o.sessions.get(session) else { return Route::Missing };
+        let Some(joined) = joined else { return Route::Guide { guide: session.to_string(), keep_image: true } };
+        let at = input.at.unwrap_or_else(now_ms);
+        if o.paused_during(input.since.unwrap_or(at).min(at), at) {
+            return Route::Paused;
         }
+        let shot_at = input.shot_at.unwrap_or(at);
+        Route::Guide { guide: joined.clone(), keep_image: !o.paused_during(shot_at, shot_at) }
     }
 
     fn cover(&self, session: &str, covering: bool) -> bool {
@@ -260,10 +265,16 @@ fn handle(ctx: &Ctx, mut req: Request) {
                 Ok(v) => v,
                 Err(e) => return reply(req, 400, json!({ "error": e.to_string() })),
             };
-            let guide = match ctx.sessions.route(id, input.at) {
+            let mut input = input;
+            let guide = match ctx.sessions.route(id, &input) {
                 Route::Missing => return reply(req, 404, json!({ "error": "no such recording" })),
                 Route::Paused => return reply(req, 202, json!({ "paused": true })),
-                Route::Guide(g) => g,
+                Route::Guide { guide, keep_image } => {
+                    if !keep_image {
+                        input.screenshot = None;
+                    }
+                    guide
+                }
             };
             match build_step(ctx, input) {
                 Ok(step) => {
@@ -433,6 +444,12 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(5));
         sessions.set_paused(false);
         assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &json!({ "kind": "key", "at": during }).to_string()).0, 202);
+        let after = now_ms() + 1;
+        let typed = json!({ "kind": "input", "value": "secret", "since": during, "at": after }).to_string();
+        assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &typed).0, 202);
+        let late_shot = json!({ "kind": "click", "at": before, "shot_at": during, "screenshot": png_data_url() }).to_string();
+        assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &late_shot).0, 201);
+        assert!(matches!(rx.recv().unwrap(), Capture::Step { step, .. } if step.image.is_none()));
         assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &step_json()).0, 201);
         assert!(matches!(rx.recv().unwrap(), Capture::Step { guide, .. } if guide == "desktop"));
         sessions.attach_to(None);

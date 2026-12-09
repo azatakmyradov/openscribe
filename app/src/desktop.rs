@@ -21,8 +21,8 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn set_paused(&self, paused: bool) {
-        self.recorder.set_paused(paused);
+    pub fn set_paused(&self, paused: bool) -> bool {
+        self.recorder.set_paused(paused)
     }
 }
 
