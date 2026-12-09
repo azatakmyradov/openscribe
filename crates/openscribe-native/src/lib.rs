@@ -68,7 +68,7 @@ pub enum Key {
 #[derive(Clone, Debug)]
 pub enum Raw {
     Down { x: f64, y: f64, at: Instant },
-    Key(Key),
+    Key(Key, Instant),
     Pause(bool, Option<mpsc::Sender<()>>),
 }
 
@@ -223,13 +223,14 @@ struct Pipeline<'a, B: Backend, F: Fn(Action)> {
     names: HashMap<u32, String>,
     editing: Option<(Element, B::Handle)>,
     scrubbed: bool,
+    had_pause: bool,
     paused: bool,
     ignore: Vec<String>,
 }
 
 impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
     fn new(backend: &'a B, skip: Skip, sink: F) -> Self {
-        Pipeline { backend, skip, sink, own: std::process::id(), names: HashMap::new(), editing: None, scrubbed: false, paused: false, ignore: Vec::new() }
+        Pipeline { backend, skip, sink, own: std::process::id(), names: HashMap::new(), editing: None, scrubbed: false, had_pause: false, paused: false, ignore: Vec::new() }
     }
 
     fn ignoring(mut self, ignore: Vec<String>) -> Self {
@@ -247,7 +248,7 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
         for raw in rx {
             self.handle(raw);
         }
-        self.flush(false);
+        self.flush(false, wall_ms(Instant::now()));
     }
 
     fn app(&mut self, pid: u32) -> String {
@@ -268,6 +269,7 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
             Raw::Pause(paused, ack) => {
                 self.editing = None;
                 self.paused = paused;
+                self.had_pause |= paused;
                 if !paused {
                     self.baseline(true);
                 }
@@ -277,7 +279,8 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
             }
             _ if self.paused => {}
             Raw::Down { x, y, at } => {
-                self.flush(false);
+                let t = wall_ms(at);
+                self.flush(false, t);
                 let owner = self.backend.owner_at(x, y);
                 if owner == Some(self.own) {
                     return;
@@ -301,32 +304,34 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
                 };
                 let Some(app) = self.allowed(element.pid) else { return };
                 let shot = if at.elapsed() < STALE { self.backend.capture(x, y, element.bounds) } else { None };
-                (self.sink)(Action { at: wall_ms(at), kind: Kind::Click, element, key: None, app, shot });
+                (self.sink)(Action { at: t, kind: Kind::Click, element, key: None, app, shot });
             }
-            Raw::Key(Key::Tab) => {
-                self.flush(false);
+            Raw::Key(Key::Tab, at) => {
+                self.flush(false, wall_ms(at));
                 std::thread::sleep(FOCUS_SETTLE);
                 self.baseline(false);
             }
-            Raw::Key(Key::Enter) => {
+            Raw::Key(Key::Enter, at) => {
+                let t = wall_ms(at);
                 let single_line = self.editing.as_ref().is_some_and(|(e, _)| e.role == Role::TextField);
-                let field = self.flush(true);
+                let field = self.flush(true, t);
                 if let (true, Some(element)) = (single_line, field)
                     && let Some(app) = self.allowed(element.pid)
                 {
                     let element = Element { value: None, ..element };
                     let shot = self.shot_of(&element);
-                    (self.sink)(Action { at: wall_ms(Instant::now()), kind: Kind::Key, element, key: Some("Enter".into()), app, shot });
+                    (self.sink)(Action { at: t, kind: Kind::Key, element, key: Some("Enter".into()), app, shot });
                 }
             }
-            Raw::Key(Key::Combo(combo)) if self.ignore.contains(&combo) => {}
-            Raw::Key(Key::Combo(combo)) => {
-                self.flush(true);
+            Raw::Key(Key::Combo(combo), _) if self.ignore.contains(&combo) => {}
+            Raw::Key(Key::Combo(combo), at) => {
+                let t = wall_ms(at);
+                self.flush(true, t);
                 let Some((element, _)) = self.backend.focused() else { return };
                 let element = Element { value: None, ..guarded(element) };
                 let Some(app) = self.allowed(element.pid) else { return };
                 let shot = self.shot_of(&element);
-                (self.sink)(Action { at: wall_ms(Instant::now()), kind: Kind::Key, element, key: Some(combo), app, shot });
+                (self.sink)(Action { at: t, kind: Kind::Key, element, key: Some(combo), app, shot });
             }
         }
     }
@@ -336,17 +341,21 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
         self.backend.capture(b.x + b.w / 2.0, b.y + b.h / 2.0, Some(b)).map(|s| Shot { click: None, ..s })
     }
 
-    fn flush(&mut self, keep: bool) -> Option<Element> {
+    fn flush(&mut self, keep: bool, at: u64) -> Option<Element> {
         let (before, handle) = self.editing.take()?;
         let now = guarded(self.backend.read(&handle)?);
         let typed = now.value.as_deref().is_some_and(|v| !v.trim().is_empty()) && now.value != before.value;
+        let prefilled = before.value.as_deref().is_some_and(|v| !v.trim().is_empty());
         if typed && let Some(app) = self.allowed(now.pid) {
-            let shot = self.shot_of(&now);
             let mut element = now.clone();
-            if element.sensitive || element.role == Role::TextArea || self.scrubbed {
+            if self.scrubbed || (self.had_pause && prefilled) {
+                element.sensitive = true;
+            }
+            let shot = self.shot_of(&element);
+            if element.sensitive || element.role == Role::TextArea {
                 element.value = None;
             }
-            (self.sink)(Action { at: wall_ms(Instant::now()), kind: Kind::Input, element, key: None, app, shot });
+            (self.sink)(Action { at, kind: Kind::Input, element, key: None, app, shot });
         }
         if keep {
             self.editing = Some((now.clone(), handle));
@@ -366,6 +375,7 @@ mod tests {
         at: Vec<Element>,
         field: RefCell<Element>,
         owner: Option<u32>,
+        slow: bool,
     }
 
     impl Backend for Fake {
@@ -384,6 +394,9 @@ mod tests {
             if pid == 2 { "Google Chrome".into() } else { "Ledger".into() }
         }
         fn capture(&self, _: f64, _: f64, _: Option<Bounds>) -> Option<Shot> {
+            if self.slow {
+                std::thread::sleep(Duration::from_millis(40));
+            }
             Some(Shot::default())
         }
         fn owner_at(&self, _: f64, _: f64) -> Option<u32> {
@@ -398,7 +411,7 @@ mod tests {
             p.handle(raw);
             between(i);
         }
-        p.flush(false);
+        p.flush(false, wall_ms(Instant::now()));
         drop(p);
         out.into_inner()
     }
@@ -418,7 +431,7 @@ mod tests {
             field: RefCell::new(Element { value: Some(String::new()), ..el(Role::TextField, "Amount", 1) }),
             ..Fake::default()
         };
-        let raws = vec![down(0.0), Raw::Key(Key::Enter), down(2.0), down(1.0)];
+        let raws = vec![down(0.0), Raw::Key(Key::Enter, Instant::now()), down(2.0), down(1.0)];
         let acts = run(&fake, Box::new(|_, _| false), raws, |i| {
             if i == 0 {
                 fake.field.borrow_mut().value = Some("120".into());
@@ -453,7 +466,7 @@ mod tests {
             field: RefCell::new(Element { value: Some(String::new()), ..el(Role::TextField, "Card number", 1) }),
             ..Fake::default()
         };
-        let raws = vec![down(0.0), Raw::Key(Key::Combo("Ctrl+Alt+R".into())), Raw::Key(Key::Combo("Ctrl+S".into()))];
+        let raws = vec![down(0.0), Raw::Key(Key::Combo("Ctrl+Alt+R".into()), Instant::now()), Raw::Key(Key::Combo("Ctrl+S".into()), Instant::now())];
         let acts = run(&fake, Box::new(|_, _| false), raws, |i| {
             if i == 0 {
                 fake.field.borrow_mut().value = Some("4111 1111 1111 1111".into());
@@ -515,6 +528,42 @@ mod tests {
         let got: Vec<_> = acts.iter().map(|a| (a.kind, a.element.value.clone())).collect();
         assert_eq!(got, vec![(Kind::Input, None), (Kind::Click, None)]);
         assert!(acts.iter().all(|a| a.at > 0));
+    }
+
+    #[test]
+    fn steps_are_stamped_in_the_order_they_happened() {
+        let bounds = Some(Bounds { x: 0.0, y: 0.0, w: 10.0, h: 10.0 });
+        let fake = Fake {
+            at: vec![el(Role::TextField, "", 1), Element { bounds, ..el(Role::Button, "Save", 1) }],
+            field: RefCell::new(Element { value: Some(String::new()), bounds, ..el(Role::TextField, "Name", 1) }),
+            slow: true,
+            ..Fake::default()
+        };
+        let raws = vec![down(0.0), down(1.0), Raw::Key(Key::Combo("Ctrl+S".into()), Instant::now())];
+        let acts = run(&fake, Box::new(|_, _| false), raws, |i| {
+            if i == 0 {
+                fake.field.borrow_mut().value = Some("Ada".into());
+            }
+        });
+        assert_eq!(acts.iter().map(|a| a.kind).collect::<Vec<_>>(), vec![Kind::Input, Kind::Click, Kind::Key]);
+        assert!(acts.windows(2).all(|w| w[0].at <= w[1].at), "{:?}", acts.iter().map(|a| a.at).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn prefilled_fields_after_a_pause_stay_private() {
+        let fake = Fake {
+            at: vec![el(Role::TextField, "", 1), el(Role::Button, "Save", 1)],
+            field: RefCell::new(Element { value: Some(String::new()), ..el(Role::TextField, "Note", 1) }),
+            ..Fake::default()
+        };
+        let raws = vec![Raw::Pause(true, None), Raw::Pause(false, None), down(1.0), down(0.0), down(1.0)];
+        let acts = run(&fake, Box::new(|_, _| false), raws, |i| match i {
+            0 => fake.field.borrow_mut().value = Some("typed while paused".into()),
+            3 => fake.field.borrow_mut().value = Some("typed while paused, then more".into()),
+            _ => {}
+        });
+        let inputs: Vec<_> = acts.iter().filter(|a| a.kind == Kind::Input).map(|a| (a.element.sensitive, a.element.value.clone())).collect();
+        assert_eq!(inputs, vec![(true, None)]);
     }
 
     #[test]

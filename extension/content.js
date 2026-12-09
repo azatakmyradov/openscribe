@@ -74,13 +74,14 @@
       const r = frame.getBoundingClientRect();
       const at = { left: r.left + dx, top: r.top + dy, right: r.right + dx, bottom: r.bottom + dy, width: r.width, height: r.height };
       if (!visible(at)) continue;
+      const scaled = Math.abs(r.width - frame.offsetWidth) > 1 || Math.abs(r.height - frame.offsetHeight) > 1;
       let inner = null;
       try {
         inner = frame.contentDocument;
       } catch {
         inner = null;
       }
-      if (inner) masks(inner, at.left + frame.clientLeft, at.top + frame.clientTop, out);
+      if (inner && !scaled) masks(inner, at.left + frame.clientLeft, at.top + frame.clientTop, out);
       else out.push({ x: at.left, y: at.top, w: at.width, h: at.height });
     }
     return out;

@@ -277,7 +277,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                     if HELD_KEY.swap(info.vkCode, Ordering::Relaxed) != info.vkCode
                         && let Some(key) = key_for(info.vkCode)
                     {
-                        emit(Raw::Key(key));
+                        emit(Raw::Key(key, std::time::Instant::now()));
                     }
                 }
                 WM_KEYUP | WM_SYSKEYUP => {

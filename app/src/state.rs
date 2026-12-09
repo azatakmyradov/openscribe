@@ -478,7 +478,19 @@ impl App {
         });
     }
 
+    pub fn still_recording(&mut self, guides: &[Id]) -> bool {
+        let busy = guides.iter().any(|g| self.lib.guide(g).is_some_and(|g| g.recording));
+        if busy {
+            self.menu = None;
+            self.notify("Still recording", Some("Stop the recording and wait a moment for its last steps, then try again.".into()));
+        }
+        busy
+    }
+
     pub fn export_guide(&mut self, id: &str, format: Format) {
+        if self.still_recording(&[id.to_string()]) {
+            return;
+        }
         if let Some(g) = self.lib.guide(id).cloned() {
             self.send(Cmd::ExportGuide(g, format));
             self.notify(format!("Exporting {}…", format.label()), None);
@@ -576,6 +588,10 @@ impl App {
     }
 
     pub fn export_sop(&mut self, id: &str, format: Format) {
+        let used: Vec<Id> = self.lib.sop(id).map(|s| s.guide_ids().cloned().collect()).unwrap_or_default();
+        if self.still_recording(&used) {
+            return;
+        }
         if let Some(s) = self.lib.sop(id).cloned() {
             let lib = Library { guides: s.guide_ids().filter_map(|g| self.lib.guide(g).cloned()).collect(), ..Library::default() };
             self.send(Cmd::ExportSop(lib, s, format));

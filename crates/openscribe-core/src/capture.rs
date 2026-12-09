@@ -99,7 +99,7 @@ struct Session {
     closing: Option<u64>,
 }
 
-const DRAIN_MS: u64 = 3000;
+pub const DRAIN_MS: u64 = 3000;
 
 const COVER_TTL: std::time::Duration = std::time::Duration::from_secs(90);
 
@@ -136,17 +136,24 @@ impl Sessions {
         self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    pub fn attach_to(&self, guide: Option<Id>) {
+    pub fn attach_to(&self, guide: Option<Id>) -> bool {
         let mut o = self.lock();
         let now = now_ms();
         o.sessions.retain(|_, s| s.closing.is_none_or(|c| now.saturating_sub(c) <= DRAIN_MS));
+        let mut draining = false;
         if guide.is_none() {
             for s in o.sessions.values_mut().filter(|s| s.joined.is_some()) {
                 s.closing.get_or_insert(now);
+                draining = true;
             }
+            if let Some((_, end @ None)) = o.pauses.last_mut() {
+                *end = Some(now);
+            }
+        } else {
+            o.pauses.clear();
         }
         o.attach = guide;
-        o.pauses.clear();
+        draining
     }
 
     pub fn set_paused(&self, paused: bool) {
@@ -193,7 +200,8 @@ impl Sessions {
         }
         let start = input.shot_start.unwrap_or(at);
         let end = input.shot_end.unwrap_or(start).max(start);
-        Route::Guide { guide: joined, keep_image: !o.paused_during(start, end) }
+        let after_stop = closing.is_some_and(|stopped| end >= stopped);
+        Route::Guide { guide: joined, keep_image: !o.paused_during(start, end) && !after_stop }
     }
 
     fn cover(&self, session: &str, covering: bool) -> bool {
@@ -396,7 +404,7 @@ fn build_step(ctx: &Ctx, input: StepIn) -> Result<Step, String> {
             click: vp.zip(input.point).map(|(v, p)| (p.x / v.w, p.y / v.h)),
             target: input.rect.and_then(frac),
             redactions: input.masks.into_iter().filter_map(frac).collect(),
-            at: input.at,
+            at: input.since.or(input.at),
         },
     )
 }
@@ -505,10 +513,19 @@ mod tests {
         assert!(matches!(rx.recv().unwrap(), Capture::Step { step, .. } if step.image.is_none()));
         assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &step_json()).0, 201);
         assert!(matches!(rx.recv().unwrap(), Capture::Step { guide, .. } if guide == "desktop"));
+        sessions.set_paused(true);
+        let paused_at = now_ms();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        sessions.set_paused(false);
+        std::thread::sleep(std::time::Duration::from_millis(5));
         let before_stop = now_ms();
         std::thread::sleep(std::time::Duration::from_millis(5));
         sessions.attach_to(None);
         assert!(!sessions.covering());
+        assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &json!({ "kind": "key", "at": paused_at }).to_string()).0, 202);
+        let late = json!({ "kind": "click", "at": before_stop, "shot_start": before_stop, "shot_end": now_ms(), "screenshot": png_data_url() }).to_string();
+        assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &late).0, 201);
+        assert!(matches!(rx.recv().unwrap(), Capture::Step { step, .. } if step.image.is_none()));
         assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &json!({ "kind": "key", "at": before_stop }).to_string()).0, 201);
         assert!(matches!(rx.recv().unwrap(), Capture::Step { step, .. } if step.at == Some(before_stop)));
         assert_eq!(http(port, "POST", &format!("/v1/sessions/{joined}/steps"), Some("secret"), &step_json()).0, 404);

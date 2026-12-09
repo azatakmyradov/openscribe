@@ -48,9 +48,16 @@ pub fn start(media: &Path, sessions: &Arc<Sessions>, inbox: &Inbox) -> Result<Se
 
 pub fn stop(session: Session, sessions: &Sessions, inbox: &Inbox) {
     let guide = session.guide.clone();
-    sessions.attach_to(None);
+    let draining = sessions.attach_to(None);
     drop(session);
-    inbox.push(Msg::Capture(Capture::Finished { guide }));
+    if !draining {
+        return inbox.push(Msg::Capture(Capture::Finished { guide }));
+    }
+    let inbox = inbox.clone();
+    let _ = std::thread::Builder::new().name("openscribe-drain".into()).spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(openscribe_core::capture::DRAIN_MS + 250));
+        inbox.push(Msg::Capture(Capture::Finished { guide }));
+    });
 }
 
 fn deliver(inbox: &Inbox, media: &Path, guide: &Id, titled: &AtomicBool, action: Action) {

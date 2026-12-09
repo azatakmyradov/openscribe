@@ -191,3 +191,18 @@ fn editing_a_guide_reopens_the_approved_sops_that_use_it() {
     let sop = s.lib.sop(&sop).unwrap();
     assert_eq!((sop.status, sop.version.as_str()), (SopStatus::Draft, "1.1"));
 }
+
+#[test]
+fn guides_still_recording_are_not_exported() {
+    let (mut s, rx) = app();
+    let mut g = Guide::new("Live");
+    g.recording = true;
+    let id = g.id.clone();
+    s.handle(Msg::Capture(Capture::Started(g)));
+    sent(&rx);
+    s.export_guide(&id, openscribe_core::export::Format::Html);
+    assert!(!sent(&rx).iter().any(|c| matches!(c, Cmd::ExportGuide(..))));
+    s.handle(Msg::Capture(Capture::Finished { guide: id.clone() }));
+    s.export_guide(&id, openscribe_core::export::Format::Html);
+    assert!(sent(&rx).iter().any(|c| matches!(c, Cmd::ExportGuide(..))));
+}

@@ -48,6 +48,9 @@ fn header_actions(ui: &Ui, g: &Guide, layer: &mut Vec<El>) -> El {
         .separator()
         .item(MenuItem::new("Copy steps as text").on_select_tx(move |s: &mut App, tx: &mut Tx| {
             s.menu = None;
+            if s.still_recording(std::slice::from_ref(&c)) {
+                return;
+            }
             if let Some(g) = s.lib.guide(&c) {
                 tx.copy(openscribe_core::export::guide_text(g));
                 s.notify("Steps copied", None);

@@ -64,8 +64,7 @@ try {
   await app.press('#role', 'Tab');
   await sleep(700);
   await app.fill('#pw', 'hunter2-secret');
-  await app.press('#pw', 'Tab');
-  await sleep(700);
+  await sleep(300);
   await app.click('#welcome', { delay: 120 });
   await sleep(700);
   await app.click('button[type=submit]', { delay: 120 });
@@ -94,8 +93,23 @@ try {
   ]);
   assert.ok(!JSON.stringify(g).includes('hunter2'), 'the password never reaches the app');
   assert.ok(g.steps.every((s) => s.image), 'every step has a screenshot');
-  assert.deepEqual(g.steps.map((s) => s.redactions.length), [2, 2, 2, 2, 3, 3, 3], 'framed card field, opaque frame and (once filled) the password field are masked');
-  assert.ok(!JSON.stringify(g).includes('4111'), 'the framed card number never reaches the app');
+  assert.deepEqual(g.steps.slice(0, 6).map((s) => s.redactions.length), [3, 3, 3, 3, 4, 4], 'framed card fields, the opaque frame and (once filled) the password field are masked');
+  assert.ok(g.steps.every((s) => s.redactions.length >= 3), 'the frames stay masked after the form is submitted');
+  assert.ok(!/4111|5555/.test(JSON.stringify(g)), 'framed card numbers never reach the app');
+  const last = g.steps[5];
+  const pixels = await app.evaluate(
+    async ({ b64, boxes }) => {
+      const img = new Image();
+      img.src = `data:image/jpeg;base64,${b64}`;
+      await img.decode();
+      const canvas = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height });
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+      return boxes.map((b) => [...ctx.getImageData(Math.floor((b.x + b.w / 2) * img.width), Math.floor((b.y + b.h / 2) * img.height), 1, 1).data]);
+    },
+    { b64: readFileSync(join(data, 'media', last.image)).toString('base64'), boxes: last.redactions },
+  );
+  assert.ok(pixels.every(([r, gr, b]) => r < 120 && gr < 120 && b < 130), `every mask is covered in the stored pixels: ${JSON.stringify(pixels)}`);
   for (const s of g.steps) assert.ok(existsSync(join(data, 'media', s.image)), `${s.image} saved`);
   console.log(`media: ${g.steps.map((s) => s.image).join(' ')}`);
   console.log('e2e: ok');
