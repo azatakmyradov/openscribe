@@ -13,9 +13,10 @@ analytics or ads, and we don't sell or share your data with anyone.
 ## What the extension records
 
 The extension records only in the tab where you pressed **Start capture**, and only until you
-press **Stop** or close that tab. Its recorder stays loaded in that tab's pages until they are
-closed or reloaded, but anything it picks up after you press **Stop** is thrown away, not saved
-or sent.
+press **Stop** or close that tab. When you press **Stop**, it saves any text you were still typing
+and finishes the guide. Its recorder stays loaded in that tab's pages until they are closed or
+reloaded, but once the recording has finished, anything it picks up is thrown away, not saved or
+sent.
 
 While recording, it reads:
 
@@ -31,7 +32,8 @@ While recording, it reads:
 - **A screenshot** of the visible part of the tab for most steps. A step gets no screenshot if you
   switch tabs or the page changes before it is taken. Filled password fields, fields marked as
   card numbers or other secrets, and fields whose typed text was recorded are covered in the
-  screenshot. Anything else visible on the page appears as it is.
+  screenshot, as are embedded frames the extension can't look inside. Anything else visible on
+  the page appears as it is.
 
 It doesn't read your browsing history, cookies or other tabs.
 

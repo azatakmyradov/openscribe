@@ -79,11 +79,14 @@ Records the steps of a workflow the user performs in one browser tab (clicks, ty
   other details the user types into a page
 - [x] Personal communications: screenshots and recorded text can include emails, chats or other
   messages that are on screen in the recorded tab
+- [x] Health information, Financial and payment information, Authentication information: a
+  screenshot or a typed value can contain these if the user records a page that shows or asks
+  for them (for example a username). Typed text in password and card fields is left out and
+  those fields are covered in screenshots, but other fields and page content are recorded as
+  they appear.
 
-Leave the rest unticked (health, financial and payment, authentication, location). Typed text
-in password and card fields is left out and those fields are covered in screenshots. The
-extension reads no location and no health data, though, like any screen content, such
-information appears if the user records a page that shows it.
+Leave Location unticked. The extension never reads the user's location (no geolocation API, no
+IP lookup); an address shown on a page is covered by the PII box above.
 
 Tick all three certifications:
 
