@@ -13,6 +13,7 @@ const SCHEMA_VERSION: i32 = 1;
 pub struct Store {
     conn: Connection,
     media: PathBuf,
+    _lock: std::fs::File,
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -23,10 +24,14 @@ impl Store {
     /// Opens (or creates) the library in `dir`: `library.db` and `media/`.
     pub fn open(dir: &Path) -> Result<Store> {
         std::fs::create_dir_all(dir.join("media")).map_err(err)?;
+        let lock = std::fs::File::options().create(true).truncate(false).write(true).open(dir.join("library.lock")).map_err(err)?;
+        if lock.try_lock().is_err() {
+            return Err("OpenScribe is already open with this library. Switch to that window instead.".into());
+        }
         let conn = Connection::open(dir.join("library.db")).map_err(err)?;
         conn.pragma_update(None, "journal_mode", "WAL").map_err(err)?;
         conn.pragma_update(None, "synchronous", "NORMAL").map_err(err)?;
-        let store = Store { conn, media: dir.join("media") };
+        let store = Store { conn, media: dir.join("media"), _lock: lock };
         store.migrate()?;
         Ok(store)
     }
@@ -228,6 +233,15 @@ mod tests {
         assert!(put_media(dir.path(), b"same", "exe").is_err());
         let evil = r#"{"id":"s","kind":"action","text":"","image":"../../secret.png","click":null,"target":null,"redactions":[],"url":null}"#;
         assert!(serde_json::from_str::<Step>(evil).is_err());
+    }
+
+    #[test]
+    fn one_app_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = Store::open(dir.path()).unwrap();
+        assert!(Store::open(dir.path()).is_err_and(|e| e.contains("already open")));
+        drop(first);
+        assert!(Store::open(dir.path()).is_ok());
     }
 
     #[test]

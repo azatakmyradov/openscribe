@@ -33,6 +33,11 @@ fn setup(s: &mut App, waker: Waker) {
 fn poll(s: &mut App, t: f64, tx: &mut Tx) -> bool {
     s.clock = t;
     let mut changed = s.poll_inbox();
+    let ready = s.images.borrow().values().filter(|i| i.is_ready()).count();
+    if ready != s.images_ready {
+        s.images_ready = ready;
+        changed = true;
+    }
     let wall = now();
     if wall / 60 != s.wall / 60 {
         changed = true;

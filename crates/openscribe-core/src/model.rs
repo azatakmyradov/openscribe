@@ -164,8 +164,8 @@ impl Guide {
     pub fn action_count(&self) -> usize {
         self.steps.iter().filter(|s| s.kind == StepKind::Action).count()
     }
-    pub fn cover(&self) -> Option<&MediaName> {
-        self.steps.iter().find_map(|s| s.image.as_ref())
+    pub fn cover(&self) -> Option<&Step> {
+        self.steps.iter().find(|s| s.image.is_some())
     }
     pub fn step_number(&self, index: usize) -> Option<usize> {
         let step = self.steps.get(index)?;

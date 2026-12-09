@@ -77,7 +77,6 @@
       at: Date.now(),
       target: target(el),
       rect: box(el),
-      masks: masks(),
       viewport: { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight },
       url: location.href,
       page_title: document.title,

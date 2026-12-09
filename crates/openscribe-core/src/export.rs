@@ -57,7 +57,7 @@ fn px(img: &RgbaImage, r: crate::model::Rect) -> (u32, u32, u32, u32) {
     (x0, y0, x1, y1)
 }
 
-fn cover(img: &mut RgbaImage, r: crate::model::Rect) {
+pub(crate) fn cover(img: &mut RgbaImage, r: crate::model::Rect) {
     let (x0, y0, x1, y1) = px(img, r);
     for y in y0..y1 {
         for x in x0..x1 {
@@ -344,8 +344,13 @@ fn to_html(doc: &Doc) -> String {
     h
 }
 
+fn free_base(out_dir: &Path, base: &str, ext: &str) -> String {
+    let taken = |b: &str| out_dir.join(format!("{b}.{ext}")).exists() || out_dir.join(format!("{b}-images")).exists();
+    (1..).map(|n| if n == 1 { base.to_string() } else { format!("{base}-{n}") }).find(|b| !taken(b)).unwrap_or_else(|| base.to_string())
+}
+
 fn write_markdown(doc: &Doc, out_dir: &Path) -> Result<PathBuf> {
-    let base = &doc.base;
+    let base = &free_base(out_dir, &doc.base, "md");
     let image_dir = format!("{base}-images");
     let mut images = Vec::new();
     let md = to_markdown(doc, &image_dir, &mut images);
@@ -364,7 +369,7 @@ fn write_markdown(doc: &Doc, out_dir: &Path) -> Result<PathBuf> {
 
 fn write_html(doc: &Doc, out_dir: &Path) -> Result<PathBuf> {
     std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
-    let path = out_dir.join(format!("{}.html", doc.base));
+    let path = out_dir.join(format!("{}.html", free_base(out_dir, &doc.base, "html")));
     std::fs::write(&path, to_html(doc)).map_err(|e| e.to_string())?;
     Ok(path)
 }
@@ -479,6 +484,9 @@ mod tests {
         assert!(md.contains("> [!TIP]\n> Admins can invite in bulk"));
         assert!(md.contains("**2.** Press **Enter**"));
         assert!(out.join("invite-a-teammate-images/step-001.png").exists());
+        let again = export_guide(&g, dir.path(), &out, Format::Markdown).unwrap();
+        assert_eq!(again.file_name().unwrap(), "invite-a-teammate-2.md");
+        assert!(std::fs::read_to_string(again).unwrap().contains("(invite-a-teammate-2-images/step-001.png)"));
     }
 
     #[test]

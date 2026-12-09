@@ -1,5 +1,5 @@
 use openscribe_core::describe;
-use openscribe_core::model::{FeedbackKind, MediaName, SopStatus};
+use openscribe_core::model::{FeedbackKind, SopStatus, Step};
 use rune::{Align, Color, El, Icon, ScrollSpec, Span, SurfaceFit, TextStyle, Tx, col, el, icon, rich, row, text};
 use rune_kit::{ScrollBar, Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Toast, ToastRegion};
 
@@ -138,12 +138,23 @@ pub fn step_text(ui: &Ui, t: &str, style: TextStyle, color: Color) -> El {
     rich(content, spans).font(style).color(color).wrap()
 }
 
-pub fn thumb(ui: &Ui, image: Option<&MediaName>, w: f32, h: f32) -> El {
+pub fn thumb(ui: &Ui, cover: Option<&Step>, w: f32, h: f32) -> El {
     let frame = el().size(w, h).radius(ui.k.radius.md).clip_rounded(ui.k.radius.md).fill(ui.k.c.layer_02).border(1.0, ui.line());
-    match image.and_then(|name| ui.s.pixels(name)) {
-        Some((px, _)) => frame.child(el().w_full().h_full().pixels_fit(&px, SurfaceFit::Fill)),
-        None => frame.center().child(icon(&theme::GUIDE, 20.0).color(ui.k.c.icon_faint)),
+    let empty = |frame: El| frame.center().child(icon(&theme::GUIDE, 20.0).color(ui.k.c.icon_faint));
+    let Some(step) = cover else { return empty(frame) };
+    let Some((px, size)) = step.image.as_ref().and_then(|name| ui.s.pixels(name)) else { return empty(frame) };
+    let mut frame = frame.child(el().w_full().h_full().pixels_fit(&px, SurfaceFit::Fill));
+    if step.redactions.is_empty() {
+        return frame;
     }
+    let Some([iw, ih]) = size.filter(|[iw, ih]| *iw > 0 && *ih > 0) else { return empty(el().size(w, h).radius(ui.k.radius.md).fill(ui.k.c.layer_02).border(1.0, ui.line())) };
+    let scale = (w / iw as f32).max(h / ih as f32);
+    let (dw, dh) = (iw as f32 * scale, ih as f32 * scale);
+    let (ox, oy) = ((w - dw) / 2.0, (h - dh) / 2.0);
+    for r in &step.redactions {
+        frame = frame.child(el().absolute(ox + r.x * dw, oy + r.y * dh).size((r.w * dw).max(1.0), (r.h * dh).max(1.0)).fill(rune::oklch(0.44, 0.012, 286.0)).a11y_hidden());
+    }
+    frame
 }
 
 pub fn status_badge(ui: &Ui, status: SopStatus) -> El {

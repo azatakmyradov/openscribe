@@ -36,7 +36,7 @@ pub fn start(media: &Path, sessions: &Arc<Sessions>, inbox: &Inbox) -> Result<Se
     let published = Arc::new(Mutex::new(()));
     let publishing = published.lock().unwrap_or_else(PoisonError::into_inner);
     let wait = published.clone();
-    let recorder = Recorder::start(skip, move |a| {
+    let recorder = Recorder::start(skip, vec![shortcut("R"), shortcut("P")], move |a| {
         drop(wait.lock());
         deliver(&out, &media, &gid, &titled, a);
     })?;
@@ -76,7 +76,7 @@ pub fn event(action: &Action) -> Event {
         Role::ComboBox => ("select", "", ""),
         Role::TextField if e.sensitive => ("input", "textbox", "password"),
         Role::TextField => ("input", "textbox", "text"),
-        Role::TextArea => ("textarea", "textbox", ""),
+        Role::TextArea => ("textarea", "textbox", "multiline"),
         Role::Other => ("", "", ""),
     };
     Event {
@@ -129,6 +129,7 @@ mod tests {
         let mut secret = action(Kind::Input, Role::TextField, "Password");
         secret.element.sensitive = true;
         assert_eq!(text(&secret), "Enter your password into **Password**");
+        assert_eq!(text(&action(Kind::Input, Role::TextArea, "Notes")), "Type in **Notes**");
         let mut key = action(Kind::Key, Role::Other, "");
         key.key = Some("Ctrl+S".into());
         assert_eq!(text(&key), "Press **Ctrl+S**");

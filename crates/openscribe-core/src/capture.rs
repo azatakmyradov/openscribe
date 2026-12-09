@@ -95,7 +95,10 @@ impl Drop for CaptureServer {
 struct Session {
     joined: Option<Id>,
     covering: bool,
+    seen: std::time::Instant,
 }
+
+const COVER_TTL: std::time::Duration = std::time::Duration::from_secs(90);
 
 #[derive(Default)]
 struct Open {
@@ -151,20 +154,22 @@ impl Sessions {
     }
 
     pub fn covering(&self) -> bool {
-        self.lock().sessions.values().any(|s| s.covering)
+        self.lock().sessions.values().any(|s| s.covering && s.seen.elapsed() < COVER_TTL)
     }
 
     fn open(&self) -> (Id, Option<Id>) {
         let mut o = self.lock();
         let session = new_id();
         let joined = o.attach.clone();
-        o.sessions.insert(session.clone(), Session { joined: joined.clone(), covering: true });
+        o.sessions.insert(session.clone(), Session { joined: joined.clone(), covering: true, seen: std::time::Instant::now() });
         (session, joined)
     }
 
     fn route(&self, session: &str, input: &StepIn) -> Route {
-        let o = self.lock();
-        let Some(Session { joined, .. }) = o.sessions.get(session) else { return Route::Missing };
+        let mut o = self.lock();
+        let Some(open) = o.sessions.get_mut(session) else { return Route::Missing };
+        open.seen = std::time::Instant::now();
+        let joined = open.joined.clone();
         let Some(joined) = joined else { return Route::Guide { guide: session.to_string(), keep_image: true } };
         let at = input.at.unwrap_or_else(now_ms);
         if o.paused_during(input.since.unwrap_or(at).min(at), at) {
@@ -172,11 +177,18 @@ impl Sessions {
         }
         let start = input.shot_start.unwrap_or(at);
         let end = input.shot_end.unwrap_or(start).max(start);
-        Route::Guide { guide: joined.clone(), keep_image: !o.paused_during(start, end) }
+        Route::Guide { guide: joined, keep_image: !o.paused_during(start, end) }
     }
 
     fn cover(&self, session: &str, covering: bool) -> bool {
-        self.lock().sessions.get_mut(session).map(|s| s.covering = covering).is_some()
+        self.lock()
+            .sessions
+            .get_mut(session)
+            .map(|s| {
+                s.covering = covering;
+                s.seen = std::time::Instant::now();
+            })
+            .is_some()
     }
 
     fn close(&self, session: &str) -> Option<Option<Id>> {
@@ -330,11 +342,28 @@ pub fn make_step(media: &Path, parts: StepParts) -> Result<Step, String> {
         Ok(image::ImageFormat::Jpeg) => "jpg",
         _ => return Err("screenshot is not a PNG or JPEG".into()),
     };
-    step.image = Some(put_media(media, bytes, ext)?);
+    let redactions: Vec<Rect> = parts.redactions.into_iter().map(Rect::clamped).filter(|r| !r.is_empty()).collect();
+    let covered = if redactions.is_empty() { None } else { Some(burn(bytes, ext, &redactions)?) };
+    step.image = Some(put_media(media, covered.as_deref().unwrap_or(bytes), ext)?);
+    step.redactions = redactions;
     step.click = parts.click.filter(|_| parts.event.kind == EventKind::Click).map(|(x, y)| (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)));
     step.target = parts.target.map(Rect::clamped).filter(|r| !r.is_empty());
-    step.redactions = parts.redactions.into_iter().map(Rect::clamped).filter(|r| !r.is_empty()).collect();
     Ok(step)
+}
+
+fn burn(bytes: &[u8], ext: &str, redactions: &[Rect]) -> Result<Vec<u8>, String> {
+    let mut img = image::load_from_memory(bytes).map_err(|e| format!("screenshot: {e}"))?.to_rgba8();
+    for r in redactions {
+        crate::export::cover(&mut img, *r);
+    }
+    let mut out = std::io::Cursor::new(Vec::new());
+    if ext == "png" {
+        img.write_to(&mut out, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    } else {
+        let rgb = image::DynamicImage::ImageRgba8(img).into_rgb8();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 88).encode_image(&rgb).map_err(|e| e.to_string())?;
+    }
+    Ok(out.into_inner())
 }
 
 fn build_step(ctx: &Ctx, input: StepIn) -> Result<Step, String> {
@@ -416,6 +445,9 @@ mod tests {
         assert_eq!(step.click, Some((0.5, 0.5)));
         assert_eq!(step.target, Some(Rect { x: 0.4, y: 0.4, w: 0.2, h: 0.2 }));
         assert_eq!(step.redactions, vec![Rect { x: 0.0, y: 0.0, w: 0.5, h: 0.2 }]);
+        let stored = image::open(dir.path().join(step.image.as_ref().unwrap())).unwrap().to_rgba8();
+        assert_eq!(stored.get_pixel(0, 0).0, [82, 82, 91, 255]);
+        assert_eq!(stored.get_pixel(3, 3).0, [1, 2, 3, 255]);
         assert!(sessions.covering());
         assert_eq!(http(port, "POST", &format!("/v1/sessions/{id}/cover"), Some("secret"), r#"{"covering":false}"#).0, 200);
         assert!(!sessions.covering());

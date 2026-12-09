@@ -103,6 +103,7 @@ pub fn describe(e: &Event) -> String {
             noun @ ("link" | "tab" | "menu item" | "option") if name.is_none() => format!("Click the {noun}"),
             _ => format!("Click {}", named("here")),
         },
+        EventKind::Input if t.r#type == "multiline" => format!("Type in {}", named("the text area")),
         EventKind::Input if t.sensitive => format!("Enter your {} into {}", if t.r#type == "password" { "password" } else { "details" }, named("the field")),
         EventKind::Input if e.value.trim().is_empty() => format!("Clear {}", named("the field")),
         EventKind::Input => format!("Type \"{}\" into {}", tidy(&e.value), named("the field")),

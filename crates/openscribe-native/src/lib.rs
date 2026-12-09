@@ -116,9 +116,26 @@ pub fn open_settings(p: Permission) {
     platform::open_settings(p);
 }
 
+const BROWSERS: [&str; 12] =
+    ["google chrome", "chrome", "chromium", "microsoft edge", "msedge", "brave browser", "brave", "vivaldi", "opera", "arc", "google chrome canary", "chrome beta"];
+
 pub fn is_browser(app: &str) -> bool {
-    let app = app.to_ascii_lowercase();
-    ["chrome", "chromium", "msedge", "microsoft edge", "brave", "vivaldi", "opera", "arc"].iter().any(|b| app.contains(b))
+    let app = app.trim().to_lowercase();
+    BROWSERS.contains(&app.as_str())
+}
+
+pub fn looks_sensitive(name: &str) -> bool {
+    let name = name.to_lowercase();
+    let words: Vec<&str> = name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    ["pass", "secret", "token", "card", "cvc", "cvv", "ssn", "otp", "security", "one-time", "verification code"].iter().any(|p| name.contains(p))
+        || words.iter().any(|w| matches!(*w, "pin" | "iban" | "cvv2"))
+}
+
+fn guarded(mut element: Element) -> Element {
+    if element.role.is_text() && looks_sensitive(&element.name) {
+        element.sensitive = true;
+    }
+    element
 }
 
 pub(crate) trait Backend {
@@ -128,6 +145,9 @@ pub(crate) trait Backend {
     fn read(&self, handle: &Self::Handle) -> Option<Element>;
     fn app_name(&self, pid: u32) -> String;
     fn capture(&self, x: f64, y: f64, target: Option<Bounds>) -> Option<Shot>;
+    fn owner_at(&self, _x: f64, _y: f64) -> Option<u32> {
+        None
+    }
 }
 
 pub type Skip = Box<dyn Fn(u32, &str) -> bool + Send>;
@@ -139,7 +159,7 @@ pub struct Recorder {
 }
 
 impl Recorder {
-    pub fn start(skip: Skip, sink: impl Fn(Action) + Send + 'static) -> Result<Recorder, String> {
+    pub fn start(skip: Skip, ignore: Vec<String>, sink: impl Fn(Action) + Send + 'static) -> Result<Recorder, String> {
         let (tx, rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel();
         let worker = std::thread::Builder::new()
@@ -147,7 +167,7 @@ impl Recorder {
             .spawn(move || match platform::Backend::new() {
                 Ok(backend) => {
                     let _ = ready_tx.send(Ok(()));
-                    Pipeline::new(&backend, skip, sink).run(rx);
+                    Pipeline::new(&backend, skip, sink).ignoring(ignore).run(rx);
                 }
                 Err(e) => {
                     let _ = ready_tx.send(Err(e));
@@ -194,14 +214,25 @@ struct Pipeline<'a, B: Backend, F: Fn(Action)> {
     names: HashMap<u32, String>,
     editing: Option<(Element, B::Handle)>,
     paused: bool,
+    ignore: Vec<String>,
 }
 
 impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
     fn new(backend: &'a B, skip: Skip, sink: F) -> Self {
-        Pipeline { backend, skip, sink, own: std::process::id(), names: HashMap::new(), editing: None, paused: false }
+        Pipeline { backend, skip, sink, own: std::process::id(), names: HashMap::new(), editing: None, paused: false, ignore: Vec::new() }
+    }
+
+    fn ignoring(mut self, ignore: Vec<String>) -> Self {
+        self.ignore = ignore;
+        self
+    }
+
+    fn baseline(&mut self) {
+        self.editing = self.backend.focused().map(|(e, h)| (guarded(e), h)).filter(|(e, _)| e.role.is_text() && e.pid != self.own);
     }
 
     fn run(mut self, rx: mpsc::Receiver<Raw>) {
+        self.baseline();
         for raw in rx {
             self.handle(raw);
         }
@@ -226,6 +257,9 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
             Raw::Pause(paused, ack) => {
                 self.editing = None;
                 self.paused = paused;
+                if !paused {
+                    self.baseline();
+                }
                 if let Some(ack) = ack {
                     let _ = ack.send(());
                 }
@@ -233,19 +267,34 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
             _ if self.paused => {}
             Raw::Down { x, y, at } => {
                 self.flush(false);
-                let Some((element, handle)) = self.backend.element_at(x, y) else { return };
-                let Some(app) = self.allowed(element.pid) else { return };
-                if element.role.is_text() {
-                    self.editing = Some((element, handle));
+                let owner = self.backend.owner_at(x, y);
+                if owner == Some(self.own) {
                     return;
                 }
+                let element = match self.backend.element_at(x, y) {
+                    Some((element, handle)) => {
+                        let element = guarded(element);
+                        if element.role.is_text() {
+                            if self.allowed(element.pid).is_some() {
+                                self.editing = Some((element, handle));
+                            }
+                            return;
+                        }
+                        element
+                    }
+                    None => match owner {
+                        Some(pid) => Element { pid, ..Element::default() },
+                        None => return,
+                    },
+                };
+                let Some(app) = self.allowed(element.pid) else { return };
                 let shot = if at.elapsed() < STALE { self.backend.capture(x, y, element.bounds) } else { None };
                 (self.sink)(Action { kind: Kind::Click, element, key: None, app, shot });
             }
             Raw::Key(Key::Tab) => {
                 self.flush(false);
                 std::thread::sleep(FOCUS_SETTLE);
-                self.editing = self.backend.focused().filter(|(e, _)| e.role.is_text() && e.pid != self.own);
+                self.baseline();
             }
             Raw::Key(Key::Enter) => {
                 let single_line = self.editing.as_ref().is_some_and(|(e, _)| e.role == Role::TextField);
@@ -253,13 +302,16 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
                 if let (true, Some(element)) = (single_line, field)
                     && let Some(app) = self.allowed(element.pid)
                 {
+                    let element = Element { value: None, ..element };
                     let shot = self.shot_of(&element);
                     (self.sink)(Action { kind: Kind::Key, element, key: Some("Enter".into()), app, shot });
                 }
             }
+            Raw::Key(Key::Combo(combo)) if self.ignore.contains(&combo) => {}
             Raw::Key(Key::Combo(combo)) => {
                 self.flush(true);
                 let Some((element, _)) = self.backend.focused() else { return };
+                let element = Element { value: None, ..guarded(element) };
                 let Some(app) = self.allowed(element.pid) else { return };
                 let shot = self.shot_of(&element);
                 (self.sink)(Action { kind: Kind::Key, element, key: Some(combo), app, shot });
@@ -274,12 +326,12 @@ impl<'a, B: Backend, F: Fn(Action)> Pipeline<'a, B, F> {
 
     fn flush(&mut self, keep: bool) -> Option<Element> {
         let (before, handle) = self.editing.take()?;
-        let now = self.backend.read(&handle)?;
+        let now = guarded(self.backend.read(&handle)?);
         let typed = now.value.as_deref().is_some_and(|v| !v.trim().is_empty()) && now.value != before.value;
         if typed && let Some(app) = self.allowed(now.pid) {
             let shot = self.shot_of(&now);
             let mut element = now.clone();
-            if element.sensitive {
+            if element.sensitive || element.role == Role::TextArea {
                 element.value = None;
             }
             (self.sink)(Action { kind: Kind::Input, element, key: None, app, shot });
@@ -301,6 +353,7 @@ mod tests {
     struct Fake {
         at: Vec<Element>,
         field: RefCell<Element>,
+        owner: Option<u32>,
     }
 
     impl Backend for Fake {
@@ -321,11 +374,14 @@ mod tests {
         fn capture(&self, _: f64, _: f64, _: Option<Bounds>) -> Option<Shot> {
             Some(Shot::default())
         }
+        fn owner_at(&self, _: f64, _: f64) -> Option<u32> {
+            self.owner
+        }
     }
 
     fn run(fake: &Fake, skip: Skip, raws: Vec<Raw>, between: impl Fn(usize)) -> Vec<Action> {
         let out = RefCell::new(Vec::new());
-        let mut p = Pipeline::new(fake, skip, |a| out.borrow_mut().push(a));
+        let mut p = Pipeline::new(fake, skip, |a| out.borrow_mut().push(a)).ignoring(vec!["Ctrl+Alt+R".into()]);
         for (i, raw) in raws.into_iter().enumerate() {
             p.handle(raw);
             between(i);
@@ -348,6 +404,7 @@ mod tests {
         let fake = Fake {
             at: vec![el(Role::TextField, "", 1), el(Role::Button, "Save", 1), el(Role::Button, "Inbox", std::process::id())],
             field: RefCell::new(Element { value: Some(String::new()), ..el(Role::TextField, "Amount", 1) }),
+            ..Fake::default()
         };
         let raws = vec![down(0.0), Raw::Key(Key::Enter), down(2.0), down(1.0)];
         let acts = run(&fake, Box::new(|_, _| false), raws, |i| {
@@ -356,7 +413,7 @@ mod tests {
             }
         });
         let got: Vec<_> = acts.iter().map(|a| (a.kind, a.element.name.as_str(), a.element.value.as_deref(), a.key.as_deref())).collect();
-        assert_eq!(got, vec![(Kind::Input, "Amount", Some("120"), None), (Kind::Key, "Amount", Some("120"), Some("Enter")), (Kind::Click, "Save", None, None)]);
+        assert_eq!(got, vec![(Kind::Input, "Amount", Some("120"), None), (Kind::Key, "Amount", None, Some("Enter")), (Kind::Click, "Save", None, None)]);
         assert!(acts.iter().all(|a| a.app == "Ledger"));
     }
 
@@ -365,6 +422,7 @@ mod tests {
         let fake = Fake {
             at: vec![el(Role::TextField, "", 1), el(Role::Link, "Docs", 2)],
             field: RefCell::new(Element { value: Some(String::new()), sensitive: true, ..el(Role::TextField, "Password", 1) }),
+            ..Fake::default()
         };
         let raws = vec![down(0.0), down(1.0)];
         let acts = run(&fake, Box::new(|_, app| is_browser(app)), raws, |i| {
@@ -377,10 +435,47 @@ mod tests {
     }
 
     #[test]
+    fn own_shortcuts_card_fields_and_text_areas_stay_private() {
+        let fake = Fake {
+            at: vec![el(Role::TextField, "", 1), el(Role::TextArea, "", 1)],
+            field: RefCell::new(Element { value: Some(String::new()), ..el(Role::TextField, "Card number", 1) }),
+            ..Fake::default()
+        };
+        let raws = vec![down(0.0), Raw::Key(Key::Combo("Ctrl+Alt+R".into())), Raw::Key(Key::Combo("Ctrl+S".into()))];
+        let acts = run(&fake, Box::new(|_, _| false), raws, |i| {
+            if i == 0 {
+                fake.field.borrow_mut().value = Some("4111 1111 1111 1111".into());
+            }
+        });
+        let got: Vec<_> = acts.iter().map(|a| (a.kind, a.element.sensitive, a.element.value.clone(), a.key.clone())).collect();
+        assert_eq!(got, vec![(Kind::Input, true, None, None), (Kind::Key, true, None, Some("Ctrl+S".into()))]);
+
+        let notes = Fake { at: vec![el(Role::TextArea, "", 1)], field: RefCell::new(Element { value: Some("old".into()), ..el(Role::TextArea, "Notes", 1) }), ..Fake::default() };
+        let acts = run(&notes, Box::new(|_, _| false), vec![down(0.0), down(5.0)], |i| {
+            if i == 0 {
+                notes.field.borrow_mut().value = Some("old\nnew line".into());
+            }
+        });
+        assert_eq!(acts.iter().map(|a| (a.kind, a.element.value.clone())).collect::<Vec<_>>(), vec![(Kind::Input, None)]);
+        assert!(looks_sensitive("One-time code") && looks_sensitive("PIN") && !looks_sensitive("Spinner") && !looks_sensitive("Amount"));
+        assert!(is_browser("Google Chrome") && is_browser("msedge") && !is_browser("Archive Utility"));
+    }
+
+    #[test]
+    fn unnamed_clicks_still_count_but_own_windows_never_do() {
+        let fake = Fake { owner: Some(7), ..Fake::default() };
+        let acts = run(&fake, Box::new(|_, _| false), vec![down(3.0)], |_| {});
+        assert_eq!(acts.iter().map(|a| (a.kind, a.element.pid)).collect::<Vec<_>>(), vec![(Kind::Click, 7)]);
+        let own = Fake { owner: Some(std::process::id()), at: vec![el(Role::Button, "Stop", 1)], ..Fake::default() };
+        assert!(run(&own, Box::new(|_, _| false), vec![down(0.0)], |_| {}).is_empty());
+    }
+
+    #[test]
     fn typing_while_paused_never_lands() {
         let fake = Fake {
             at: vec![el(Role::TextField, "", 1), el(Role::Button, "Save", 1)],
             field: RefCell::new(Element { value: Some(String::new()), ..el(Role::TextField, "Note", 1) }),
+            ..Fake::default()
         };
         let raws = vec![down(0.0), Raw::Pause(true, None), Raw::Pause(false, None), down(1.0)];
         let acts = run(&fake, Box::new(|_, _| false), raws, |i| {

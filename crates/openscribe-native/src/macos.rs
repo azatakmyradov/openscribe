@@ -12,18 +12,20 @@ use objc2_application_services::{
     AXError, AXIsProcessTrusted, AXIsProcessTrustedWithOptions, AXUIElement, AXValue, AXValueType, kAXTrustedCheckOptionPrompt,
 };
 use objc2_core_foundation::{
-    CFBoolean, CFDictionary, CFMachPort, CFNumber, CFRetained, CFRunLoop, CFString, CFType, CGPoint, CGSize, kCFRunLoopCommonModes,
-    kCFRunLoopDefaultMode,
+    CFBoolean, CFDictionary, CFMachPort, CFNumber, CFRetained, CFRunLoop, CFString, CFType, CGPoint, CGRect, CGSize,
+    kCFRunLoopCommonModes, kCFRunLoopDefaultMode,
 };
 use objc2_core_graphics::{
     CGEvent, CGEventField, CGEventFlags, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy, CGEventType,
-    CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess,
+    CGPreflightScreenCaptureAccess, CGRectMakeWithDictionaryRepresentation, CGRequestScreenCaptureAccess, CGWindowListCopyWindowInfo,
+    CGWindowListOption, kCGNullWindowID, kCGWindowBounds, kCGWindowLayer, kCGWindowOwnerPID,
 };
 
 use crate::{Bounds, Element, Key, Permission, Raw, Role, Shot};
 
 const MESSAGING_TIMEOUT_SECONDS: f32 = 0.25;
 const MAX_PARENT_STEPS: usize = 3;
+const MAX_TEXT: usize = 4096;
 const PASSTHROUGH_ROLES: [&str; 4] = ["AXStaticText", "AXImage", "AXGroup", "AXUnknown"];
 const TAP_FAILED: &str =
     "OpenScribe needs Accessibility access to record clicks. Allow it in System Settings → Privacy & Security → Accessibility.";
@@ -102,6 +104,28 @@ impl crate::Backend for Backend {
     fn capture(&self, x: f64, y: f64, target: Option<Bounds>) -> Option<Shot> {
         crate::shot::capture(x, y, target)
     }
+
+    fn owner_at(&self, x: f64, y: f64) -> Option<u32> {
+        let options = CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
+        let windows = CGWindowListCopyWindowInfo(options, kCGNullWindowID)?;
+        let windows = unsafe { windows.cast_unchecked::<CFDictionary<CFString, CFType>>() };
+        windows.iter().filter(|window| number(window, unsafe { kCGWindowLayer }) == Some(0)).find_map(|window| {
+            let bounds = window.get(unsafe { kCGWindowBounds })?.downcast::<CFDictionary>().ok()?;
+            let mut rect = CGRect::default();
+            if !unsafe { CGRectMakeWithDictionaryRepresentation(Some(&bounds), &mut rect) } {
+                return None;
+            }
+            let inside = x >= rect.origin.x && x < rect.origin.x + rect.size.width && y >= rect.origin.y && y < rect.origin.y + rect.size.height;
+            if !inside {
+                return None;
+            }
+            number(&window, unsafe { kCGWindowOwnerPID }).and_then(|pid| u32::try_from(pid).ok()).filter(|pid| *pid != 0)
+        })
+    }
+}
+
+fn number(dictionary: &CFDictionary<CFString, CFType>, key: &CFString) -> Option<i64> {
+    dictionary.get(key)?.downcast::<CFNumber>().ok()?.as_i64()
 }
 
 fn resolve(hit: CFRetained<AXUIElement>) -> Option<(Element, CFRetained<AXUIElement>)> {
@@ -164,6 +188,17 @@ fn role_of(role: &str, subrole: &str) -> Role {
     }
 }
 
+fn is_secure(subrole: &str) -> bool {
+    subrole == "AXSecureTextField"
+}
+
+fn capped(mut text: String) -> String {
+    if let Some((end, _)) = text.char_indices().nth(MAX_TEXT) {
+        text.truncate(end);
+    }
+    text
+}
+
 fn name_of(element: &AXUIElement, ax_role: &str) -> String {
     text_attribute(element, "AXTitle")
         .or_else(|| text_attribute(element, "AXDescription"))
@@ -185,8 +220,8 @@ fn describe(element: &AXUIElement) -> Option<Element> {
     let ax_role = string_attribute(element, "AXRole").unwrap_or_default();
     let subrole = string_attribute(element, "AXSubrole").unwrap_or_default();
     let role = role_of(&ax_role, &subrole);
-    let sensitive = subrole == "AXSecureTextField";
-    let value = if role.is_text() && !sensitive { Some(string_attribute(element, "AXValue").unwrap_or_default()) } else { None };
+    let sensitive = is_secure(&subrole);
+    let value = if role.is_text() && !sensitive { Some(capped(string_attribute(element, "AXValue").unwrap_or_default())) } else { None };
     let checked = if role == Role::CheckBox {
         attribute(element, "AXValue").and_then(|v| v.downcast::<CFNumber>().ok()).and_then(|n| n.as_i64()).and_then(|n| match n {
             0 => Some(false),
@@ -405,4 +440,106 @@ fn run_tap(tx: Sender<Raw>, ready: Sender<Result<RunLoopHandle, String>>, stoppi
     run_loop.remove_source(Some(&source), unsafe { kCFRunLoopCommonModes });
     port.invalidate();
     drop(state);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const S: i64 = 1;
+    const C: i64 = 8;
+    const COMMAND: CGEventFlags = CGEventFlags::MaskCommand;
+
+    fn named(text: &str) -> Option<Key> {
+        Some(Key::Combo(text.into()))
+    }
+
+    #[test]
+    fn enter_and_tab_need_no_modifier() {
+        let none = CGEventFlags::empty();
+        assert_eq!(key_for(36, none), Some(Key::Enter));
+        assert_eq!(key_for(76, none), Some(Key::Enter));
+        assert_eq!(key_for(48, none), Some(Key::Tab));
+    }
+
+    #[test]
+    fn command_combos_are_labelled() {
+        assert_eq!(key_for(S, COMMAND), named("⌘S"));
+        assert_eq!(key_for(S, COMMAND | CGEventFlags::MaskShift), named("⇧⌘S"));
+        let all = COMMAND | CGEventFlags::MaskControl | CGEventFlags::MaskAlternate | CGEventFlags::MaskShift;
+        assert_eq!(key_for(96, all), named("⌃⌥⇧⌘F5"));
+        assert_eq!(key_for(S, COMMAND | CGEventFlags::MaskControl | CGEventFlags::MaskAlternate), named("⌃⌥⌘S"));
+        assert_eq!(key_for(18, COMMAND), named("⌘1"));
+    }
+
+    #[test]
+    fn keys_without_command_are_ignored() {
+        assert_eq!(key_for(S, CGEventFlags::empty()), None);
+        assert_eq!(key_for(S, CGEventFlags::MaskShift), None);
+        assert_eq!(key_for(S, CGEventFlags::MaskControl | CGEventFlags::MaskAlternate), None);
+    }
+
+    #[test]
+    fn clipboard_and_undo_shortcuts_are_skipped() {
+        for keycode in [8, 9, 7, 0, 6] {
+            assert_eq!(key_for(keycode, COMMAND), None, "keycode {keycode}");
+        }
+        assert_eq!(key_for(6, COMMAND | CGEventFlags::MaskShift), None);
+        assert_eq!(key_for(C, COMMAND | CGEventFlags::MaskAlternate), named("⌥⌘C"));
+        assert_eq!(key_for(C, COMMAND | CGEventFlags::MaskControl), named("⌃⌘C"));
+    }
+
+    #[test]
+    fn unknown_keycodes_are_ignored() {
+        assert_eq!(key_for(53, COMMAND), None);
+        assert_eq!(key_label(53), None);
+    }
+
+    #[test]
+    fn key_labels() {
+        assert_eq!(key_label(0), Some("A"));
+        assert_eq!(key_label(S), Some("S"));
+        assert_eq!(key_label(29), Some("0"));
+        assert_eq!(key_label(22), Some("6"));
+        assert_eq!(key_label(23), Some("5"));
+        assert_eq!(key_label(122), Some("F1"));
+        assert_eq!(key_label(111), Some("F12"));
+        assert_eq!(key_label(44), Some("/"));
+    }
+
+    #[test]
+    fn roles_follow_ax_roles() {
+        assert_eq!(role_of("AXButton", ""), Role::Button);
+        assert_eq!(role_of("AXMenuButton", ""), Role::Button);
+        assert_eq!(role_of("AXPopUpButton", ""), Role::ComboBox);
+        assert_eq!(role_of("AXComboBox", ""), Role::ComboBox);
+        assert_eq!(role_of("AXLink", ""), Role::Link);
+        assert_eq!(role_of("AXCheckBox", ""), Role::CheckBox);
+        assert_eq!(role_of("AXRadioButton", "AXTabButton"), Role::Tab);
+        assert_eq!(role_of("AXRadioButton", ""), Role::Radio);
+        assert_eq!(role_of("AXMenuItem", ""), Role::MenuItem);
+        assert_eq!(role_of("AXMenuBarItem", ""), Role::MenuItem);
+        assert_eq!(role_of("AXRow", ""), Role::ListItem);
+        assert_eq!(role_of("AXCell", ""), Role::ListItem);
+        assert_eq!(role_of("AXTextField", ""), Role::TextField);
+        assert_eq!(role_of("AXSearchField", ""), Role::TextField);
+        assert_eq!(role_of("AXTextArea", ""), Role::TextArea);
+        assert_eq!(role_of("AXGroup", ""), Role::Other);
+        assert_eq!(role_of("AXWebArea", ""), Role::Other);
+    }
+
+    #[test]
+    fn secure_text_fields_are_sensitive() {
+        assert_eq!(role_of("AXTextField", "AXSecureTextField"), Role::TextField);
+        assert!(is_secure("AXSecureTextField"));
+        assert!(!is_secure("AXSearchField"));
+        assert!(!is_secure(""));
+    }
+
+    #[test]
+    fn long_text_is_capped() {
+        assert_eq!(capped("short".into()), "short");
+        assert_eq!(capped("x".repeat(MAX_TEXT)).len(), MAX_TEXT);
+        assert_eq!(capped("é".repeat(MAX_TEXT + 10)).chars().count(), MAX_TEXT);
+    }
 }

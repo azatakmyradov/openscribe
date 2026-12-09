@@ -61,15 +61,22 @@ async function frontmost(rec, windowId, url) {
   return !!tab?.active && tab.windowId === windowId && (!url || tab.url === url);
 }
 
+const pageMasks = (tabId) => chrome.tabs.sendMessage(tabId, { type: 'page' }).catch(() => null);
+
 async function screenshot(rec, windowId, at, url) {
   const wait = lastShot + SHOT_GAP_MS - Date.now();
   if (wait > 0) await sleep(wait);
   if (Date.now() - at > STALE_MS || !(await frontmost(rec, windowId, url))) return null;
+  const before = await pageMasks(rec.tabId);
+  if (!before?.masks) return null;
   lastShot = Date.now();
   try {
     const shot = await chrome.tabs.captureVisibleTab(windowId, { format: 'jpeg', quality: 88 });
     const end = Date.now();
-    return (await frontmost(rec, windowId, url)) ? { data: shot, start: lastShot, end } : null;
+    const after = await pageMasks(rec.tabId);
+    if (!after?.masks || !(await frontmost(rec, windowId, url))) return null;
+    const masks = [...new Map([...before.masks, ...after.masks].map((m) => [JSON.stringify(m), m])).values()];
+    return { data: shot, start: lastShot, end, masks, viewport: after.viewport };
   } catch (e) {
     console.warn('OpenScribe: no screenshot', e);
     return null;
@@ -82,8 +89,14 @@ async function inject(tabId) {
 
 async function sendStep(rec, event, windowId) {
   const { at = Date.now(), ...step } = event;
-  const shot = step.masks === undefined ? null : await screenshot(rec, windowId, at, step.url);
-  const saved = await api(`/v1/sessions/${rec.guideId}/steps`, { ...step, at, screenshot: shot?.data, shot_start: shot?.start, shot_end: shot?.end, masks: shot ? step.masks : [] });
+  const shot = await screenshot(rec, windowId, at, step.url);
+  const body = { ...step, at, screenshot: shot?.data, shot_start: shot?.start, shot_end: shot?.end, masks: shot ? shot.masks : [] };
+  if (shot && step.viewport && (step.viewport.w !== shot.viewport.w || step.viewport.h !== shot.viewport.h)) {
+    body.point = undefined;
+    body.rect = undefined;
+  }
+  if (shot) body.viewport = shot.viewport;
+  const saved = await api(`/v1/sessions/${rec.guideId}/steps`, body);
   if (!saved.paused) await update(rec.guideId, (r) => ({ ...r, steps: r.steps + 1 }));
 }
 
@@ -96,11 +109,11 @@ async function start(tabId) {
   } catch {
     throw new Error(tab.url.startsWith('file:') ? 'Allow access to file URLs for OpenScribe in chrome://extensions first' : 'Chrome doesn’t allow recording this page');
   }
-  const page = await chrome.tabs.sendMessage(tab.id, { type: 'page' }).catch(() => ({}));
   const { guide_id } = await api('/v1/sessions', { url: tab.url, page_title: tab.title });
   const rec = { guideId: guide_id, tabId: tab.id, windowId: tab.windowId, steps: 0, failed: 0, injected: true };
   await setRecording(rec);
-  enqueue(rec, () => sendStep(rec, { kind: 'navigate', url: tab.url, page_title: tab.title, masks: page.masks, viewport: page.viewport }, tab.windowId));
+  enqueue(rec, () => sendStep(rec, { kind: 'navigate', url: tab.url, page_title: tab.title }, tab.windowId));
+  await chrome.alarms.create('cover', { periodInMinutes: 0.5 });
   return rec;
 }
 
@@ -134,6 +147,7 @@ async function stop() {
     if (e.status !== 404) throw new Error(`Couldn’t reach OpenScribe to finish the guide (${e.message}). Press Stop again once it’s open.`);
   }
   await update(rec.guideId, () => null);
+  await chrome.alarms.clear('cover');
   return done;
 }
 
@@ -157,6 +171,9 @@ chrome.tabs.onUpdated.addListener(async (tabId, info) => {
   }
 });
 
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === 'cover') refreshCover();
+});
 chrome.tabs.onActivated.addListener(() => refreshCover());
 chrome.windows.onFocusChanged.addListener(() => refreshCover());
 
