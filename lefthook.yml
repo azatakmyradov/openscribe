@@ -3,7 +3,7 @@ pre-commit:
   commands:
     rustfmt:
       glob: '*.rs'
-      run: rustfmt --edition 2024 {staged_files}
+      run: for f in {staged_files}; do rustfmt --edition 2024 < "$f" > "$f.fmt" && mv "$f.fmt" "$f" || { rm -f "$f.fmt"; exit 1; }; done
       stage_fixed: true
     prettier:
       glob: '*.{js,mjs,css,html,json,jsonc}'
