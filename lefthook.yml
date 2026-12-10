@@ -3,7 +3,7 @@ pre-commit:
   commands:
     rustfmt:
       glob: '*.rs'
-      run: cargo fmt --all
+      run: rustfmt --edition 2024 {staged_files}
       stage_fixed: true
     prettier:
       glob: '*.{js,mjs,css,html,json,jsonc}'
