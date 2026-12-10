@@ -26,7 +26,8 @@ async function api(path, body) {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const json = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(json.error || `OpenScribe answered ${res.status}`), { status: res.status });
+  if (!res.ok)
+    throw Object.assign(new Error(json.error || `OpenScribe answered ${res.status}`), { status: res.status });
   return json;
 }
 
@@ -58,7 +59,8 @@ function enqueue(rec, job) {
   return queue;
 }
 
-const topDocument = async (tabId) => (await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null))?.documentId;
+const topDocument = async (tabId) =>
+  (await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => null))?.documentId;
 
 async function frontmost(rec, windowId, url, doc) {
   const tab = await chrome.tabs.get(rec.tabId).catch(() => null);
@@ -68,10 +70,13 @@ async function frontmost(rec, windowId, url, doc) {
 
 const pageMasks = async (tabId) => {
   const rec = await recording();
-  return chrome.tabs.sendMessage(tabId, { type: 'page', tainted: rec?.tainted || [] }, { frameId: 0 }).catch(() => null);
+  return chrome.tabs
+    .sendMessage(tabId, { type: 'page', tainted: rec?.tainted || [] }, { frameId: 0 })
+    .catch(() => null);
 };
 
-const fieldKey = (t = {}) => (t.label || t.name || t.placeholder ? [t.tag, t.label, t.name, t.placeholder].join('\u001f') : null);
+const fieldKey = (t = {}) =>
+  t.label || t.name || t.placeholder ? [t.tag, t.label, t.name, t.placeholder].join('\u001f') : null;
 
 async function screenshot(rec, windowId, at, url, doc) {
   const wait = lastShot + SHOT_GAP_MS - Date.now();
@@ -98,8 +103,14 @@ async function inject(tabId) {
 }
 
 async function pendingEdits(tabId, skipFrame, before) {
-  const frames = ((await chrome.webNavigation.getAllFrames({ tabId }).catch(() => null)) || [{ frameId: 0 }]).filter((f) => f.frameId !== skipFrame);
-  const replies = await Promise.all(frames.map(({ frameId }) => chrome.tabs.sendMessage(tabId, { type: 'flush', before }, { frameId }).catch(() => null)));
+  const frames = ((await chrome.webNavigation.getAllFrames({ tabId }).catch(() => null)) || [{ frameId: 0 }]).filter(
+    (f) => f.frameId !== skipFrame,
+  );
+  const replies = await Promise.all(
+    frames.map(({ frameId }) =>
+      chrome.tabs.sendMessage(tabId, { type: 'flush', before }, { frameId }).catch(() => null),
+    ),
+  );
   return replies.flatMap((r) => r?.events || []);
 }
 
@@ -143,7 +154,14 @@ async function sendStep(rec, event, windowId, frameId, { noShot = false } = {}) 
       for (const m of later?.masks || []) if (!seen.has(JSON.stringify(m))) shot.masks.push(m);
     }
   }
-  const body = { ...step, at, screenshot: shot?.data, shot_start: shot?.start, shot_end: shot?.end, masks: shot ? shot.masks : [] };
+  const body = {
+    ...step,
+    at,
+    screenshot: shot?.data,
+    shot_start: shot?.start,
+    shot_end: shot?.end,
+    masks: shot ? shot.masks : [],
+  };
   if (shot && step.viewport && (step.viewport.w !== shot.viewport.w || step.viewport.h !== shot.viewport.h)) {
     body.point = undefined;
     body.rect = undefined;
@@ -158,17 +176,31 @@ async function sendStep(rec, event, windowId, frameId, { noShot = false } = {}) 
 
 async function start(tabId) {
   if (await recording()) throw new Error('Already recording');
-  const tab = tabId ? await chrome.tabs.get(tabId) : (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+  const tab = tabId
+    ? await chrome.tabs.get(tabId)
+    : (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
   if (!tab || !/^https?:|^file:/.test(tab.url || '')) throw new Error('Open the web page you want to record first');
   try {
     await inject(tab.id);
     await chrome.tabs.sendMessage(tab.id, { type: 'reset' }).catch(() => {});
   } catch {
-    throw new Error(tab.url.startsWith('file:') ? 'Allow access to file URLs for OpenScribe in chrome://extensions first' : 'Chrome doesn’t allow recording this page');
+    throw new Error(
+      tab.url.startsWith('file:')
+        ? 'Allow access to file URLs for OpenScribe in chrome://extensions first'
+        : 'Chrome doesn’t allow recording this page',
+    );
   }
   const { guide_id, tainted = [] } = await api('/v1/sessions', { url: tab.url, page_title: tab.title });
   held.clear();
-  const rec = { guideId: guide_id, tabId: tab.id, windowId: tab.windowId, steps: 0, failed: 0, injected: true, tainted };
+  const rec = {
+    guideId: guide_id,
+    tabId: tab.id,
+    windowId: tab.windowId,
+    steps: 0,
+    failed: 0,
+    injected: true,
+    tainted,
+  };
   await setRecording(rec);
   const doc = await topDocument(tab.id);
   enqueue(rec, () => sendStep(rec, { kind: 'navigate', url: tab.url, page_title: tab.title, doc }, tab.windowId));
@@ -205,7 +237,8 @@ async function stop() {
   try {
     await api(`/v1/sessions/${rec.guideId}/finish`, {});
   } catch (e) {
-    if (e.status !== 404) throw new Error(`Couldn’t reach OpenScribe to finish the guide (${e.message}). Press Stop again once it’s open.`);
+    if (e.status !== 404)
+      throw new Error(`Couldn’t reach OpenScribe to finish the guide (${e.message}). Press Stop again once it’s open.`);
   }
   await update(rec.guideId, () => null);
   await chrome.alarms.clear('cover');
@@ -235,7 +268,9 @@ chrome.tabs.onUpdated.addListener(async (tabId, info) => {
 chrome.webNavigation.onCompleted.addListener(async ({ tabId, frameId }) => {
   const rec = await recording();
   if (!rec || rec.tabId !== tabId || frameId === 0) return;
-  await chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, files: ['content.js'] }).catch(() => {});
+  await chrome.scripting
+    .executeScript({ target: { tabId, frameIds: [frameId] }, files: ['content.js'] })
+    .catch(() => {});
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
@@ -259,7 +294,9 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         if (msg.event.kind === 'input') {
           const item = { event: msg.event, frameId: sender.frameId };
           held.add(item);
-          enqueue(rec, () => (held.delete(item) ? sendStep(rec, msg.event, sender.tab.windowId, sender.frameId) : null));
+          enqueue(rec, () =>
+            held.delete(item) ? sendStep(rec, msg.event, sender.tab.windowId, sender.frameId) : null,
+          );
         } else {
           enqueue(rec, () => sendStep(rec, msg.event, sender.tab.windowId, sender.frameId));
         }
@@ -278,7 +315,10 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         return { rec: await recording(), port: s.port, paired: !!s.token, connected, error };
       }
       case 'save-settings':
-        await chrome.storage.local.set({ port: Number(msg.port) || DEFAULTS.port, token: String(msg.token || '').trim() });
+        await chrome.storage.local.set({
+          port: Number(msg.port) || DEFAULTS.port,
+          token: String(msg.token || '').trim(),
+        });
         return { ok: true };
       case 'start':
         return { rec: await start(msg.tabId) };

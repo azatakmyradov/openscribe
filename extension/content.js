@@ -4,7 +4,8 @@
 
   const SENSITIVE_NAME = /pass|secret|token|card|cvc|cvv|ssn|otp|pin\b|security/i;
   const SENSITIVE_AUTOCOMPLETE = /cc-|one-time-code|password/i;
-  const INTERACTIVE = 'a,button,input,select,textarea,summary,label,[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=switch],[role=option],[role=radio],[onclick],[contenteditable=true]';
+  const INTERACTIVE =
+    'a,button,input,select,textarea,summary,label,[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=switch],[role=option],[role=radio],[onclick],[contenteditable=true]';
   const TEXTUAL = /^(text|email|search|tel|url|number|password|date|datetime-local|month|time|week)$/;
 
   const clean = (s) => (s || '').replace(/\s+/g, ' ').trim().slice(0, 200);
@@ -16,7 +17,10 @@
     const byId = (id) => (root.getElementById ? root.getElementById(id) : root.querySelector?.(`#${CSS.escape(id)}`));
     const by = el.getAttribute('aria-labelledby');
     if (by) {
-      const text = by.split(/\s+/).map((id) => byId(id)?.innerText || '').join(' ');
+      const text = by
+        .split(/\s+/)
+        .map((id) => byId(id)?.innerText || '')
+        .join(' ');
       if (clean(text)) return text;
     }
     if (el.id) {
@@ -38,7 +42,9 @@
     const type = (el.getAttribute('type') || '').toLowerCase();
     if (type === 'password') return true;
     if (SENSITIVE_AUTOCOMPLETE.test(el.getAttribute('autocomplete') || '')) return true;
-    return SENSITIVE_NAME.test(`${el.name || ''} ${el.id || ''} ${labelText(el)} ${el.getAttribute('placeholder') || ''}`);
+    return SENSITIVE_NAME.test(
+      `${el.name || ''} ${el.id || ''} ${labelText(el)} ${el.getAttribute('placeholder') || ''}`,
+    );
   }
 
   const EDITABLE = '[contenteditable]:not([contenteditable=false]),input,textarea,select';
@@ -72,7 +78,13 @@
     return { x: r.left, y: r.top, w: r.width, h: r.height };
   }
 
-  const visible = (r) => r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < window.innerHeight && r.left < window.innerWidth;
+  const visible = (r) =>
+    r.width > 0 &&
+    r.height > 0 &&
+    r.bottom > 0 &&
+    r.right > 0 &&
+    r.top < window.innerHeight &&
+    r.left < window.innerWidth;
 
   function* deep(root) {
     for (const el of root.querySelectorAll('*')) {
@@ -101,12 +113,26 @@
       const sensitive = !editableRoot(el) && isSensitive(el);
       if (!sensitive && !fieldKeys(el).some((k) => tainted.has(k))) continue;
       const r = el.getBoundingClientRect();
-      const at = { left: r.left + dx, top: r.top + dy, right: r.right + dx, bottom: r.bottom + dy, width: r.width, height: r.height };
+      const at = {
+        left: r.left + dx,
+        top: r.top + dy,
+        right: r.right + dx,
+        bottom: r.bottom + dy,
+        width: r.width,
+        height: r.height,
+      };
       if (visible(at)) out.push({ x: at.left, y: at.top, w: at.width, h: at.height });
     }
     for (const frame of all.filter((e) => e.tagName === 'IFRAME' || e.tagName === 'FRAME')) {
       const r = frame.getBoundingClientRect();
-      const at = { left: r.left + dx, top: r.top + dy, right: r.right + dx, bottom: r.bottom + dy, width: r.width, height: r.height };
+      const at = {
+        left: r.left + dx,
+        top: r.top + dy,
+        right: r.right + dx,
+        bottom: r.bottom + dy,
+        width: r.width,
+        height: r.height,
+      };
       if (!visible(at)) continue;
       const scaled = Math.abs(r.width - frame.offsetWidth) > 1 || Math.abs(r.height - frame.offsetHeight) > 1;
       let inner = null;
@@ -161,10 +187,15 @@
   }
 
   const isTextField = (el) =>
-    (el.tagName === 'INPUT' && TEXTUAL.test((el.getAttribute('type') || 'text').toLowerCase())) || el.tagName === 'TEXTAREA' || el.isContentEditable;
+    (el.tagName === 'INPUT' && TEXTUAL.test((el.getAttribute('type') || 'text').toLowerCase())) ||
+    el.tagName === 'TEXTAREA' ||
+    el.isContentEditable;
   const recordedOnChange = (el) => isTextField(el) || el.tagName === 'SELECT';
   const real = (e) => (e.composedPath ? e.composedPath()[0] : e.target);
-  const editHost = (el) => (el instanceof HTMLElement && el.isContentEditable ? el.closest('[contenteditable]:not([contenteditable=false])') || el : null);
+  const editHost = (el) =>
+    el instanceof HTMLElement && el.isContentEditable
+      ? el.closest('[contenteditable]:not([contenteditable=false])') || el
+      : null;
 
   let firstEdit = new WeakMap();
   let lastSent = new WeakMap();
@@ -235,13 +266,15 @@
     const el = start.closest?.(INTERACTIVE) || start;
     if (!(el instanceof Element)) return;
     const active = deepActive();
-    if (active && active !== start && !active.contains(start) && firstEdit.has(editHost(active) || active)) sendEdit(active);
+    if (active && active !== start && !active.contains(start) && firstEdit.has(editHost(active) || active))
+      sendEdit(active);
     if (recordedOnChange(el)) return;
     const toggle = el.tagName === 'INPUT' && /^(checkbox|radio)$/.test(el.type);
     const role = el.getAttribute('role');
     const extra = { point: { x: e.clientX, y: e.clientY } };
     if (toggle) extra.target_checked = !el.checked;
-    else if (role === 'checkbox' || role === 'switch') extra.target_checked = el.getAttribute('aria-checked') !== 'true';
+    else if (role === 'checkbox' || role === 'switch')
+      extra.target_checked = el.getAttribute('aria-checked') !== 'true';
     const t = target(el);
     if ('target_checked' in extra) t.checked = extra.target_checked;
     delete extra.target_checked;
@@ -303,7 +336,14 @@
     setTimeout(() => send('key', el, { key: 'Enter' }), 0);
   }
 
-  for (const [type, fn] of [['pointerdown', onPointerDown], ['input', onInput], ['change', onChange], ['focusin', onFocusIn], ['focusout', onFocusOut], ['keydown', onKeyDown]]) {
+  for (const [type, fn] of [
+    ['pointerdown', onPointerDown],
+    ['input', onInput],
+    ['change', onChange],
+    ['focusin', onFocusIn],
+    ['focusout', onFocusOut],
+    ['keydown', onKeyDown],
+  ]) {
     document.addEventListener(type, fn, true);
   }
 
@@ -320,7 +360,11 @@
       });
       return true;
     }
-    if (top && msg?.type === 'page') reply({ masks: masks(new Set(msg.tainted || [])), viewport: { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight } });
+    if (top && msg?.type === 'page')
+      reply({
+        masks: masks(new Set(msg.tainted || [])),
+        viewport: { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight },
+      });
   });
   reset();
 })();

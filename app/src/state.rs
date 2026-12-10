@@ -8,7 +8,10 @@ use std::time::{Duration, Instant};
 use openscribe_core::capture::Capture;
 use openscribe_core::export::Format;
 use openscribe_core::feedback;
-use openscribe_core::model::{FeedbackKind, Guide, Id, Library, MediaName, Rect, Section, SectionBody, Sop, SopStatus, Step, StepKind, now};
+use openscribe_core::model::{
+    FeedbackKind, Guide, Id, Library, MediaName, Rect, Section, SectionBody, Sop, SopStatus, Step,
+    StepKind, now,
+};
 use openscribe_core::sop::{self, Template};
 use openscribe_native::Permission;
 use rune::{Image, ImageCache, Pixels, TextEdit, Tx};
@@ -88,7 +91,11 @@ pub enum Modal {
     Report(Box<Report>),
     NewSop(Box<NewSop>),
     Confirm(Confirm),
-    AddGuides { sop: Id, section: Id, picked: Vec<Id> },
+    AddGuides {
+        sop: Id,
+        section: Id,
+        picked: Vec<Id>,
+    },
     Connect,
     Permissions,
     Shortcuts,
@@ -103,13 +110,22 @@ pub struct Session {
 
 impl Session {
     pub fn new() -> Session {
-        Session { started: Instant::now(), paused_since: None, paused_total: Duration::ZERO, last_step: None }
+        Session {
+            started: Instant::now(),
+            paused_since: None,
+            paused_total: Duration::ZERO,
+            last_step: None,
+        }
     }
 
     pub fn elapsed(&self) -> Duration {
         let now = Instant::now();
-        let paused = self.paused_total + self.paused_since.map_or(Duration::ZERO, |p| now.saturating_duration_since(p));
-        now.saturating_duration_since(self.started).saturating_sub(paused)
+        let paused = self.paused_total
+            + self
+                .paused_since
+                .map_or(Duration::ZERO, |p| now.saturating_duration_since(p));
+        now.saturating_duration_since(self.started)
+            .saturating_sub(paused)
     }
 
     pub fn set_paused(&mut self, paused: bool) {
@@ -126,7 +142,11 @@ impl Session {
 
 pub fn clock(d: Duration) -> String {
     let s = d.as_secs();
-    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{:02}:{:02}", s / 60, s % 60) }
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{:02}:{:02}", s / 60, s % 60)
+    }
 }
 
 pub struct Notice {
@@ -201,7 +221,10 @@ pub struct Permissions {
 
 impl Permissions {
     pub fn check() -> Permissions {
-        Permissions { accessibility: openscribe_native::granted(Permission::Accessibility), screen_recording: openscribe_native::granted(Permission::ScreenRecording) }
+        Permissions {
+            accessibility: openscribe_native::granted(Permission::Accessibility),
+            screen_recording: openscribe_native::granted(Permission::ScreenRecording),
+        }
     }
 
     pub fn all(self) -> bool {
@@ -246,7 +269,10 @@ pub fn init() -> App {
         desktop: Desktop::Idle,
         desktop_supported: openscribe_native::SUPPORTED,
         permissions_needed: cfg!(target_os = "macos"),
-        permissions: Permissions { accessibility: false, screen_recording: false },
+        permissions: Permissions {
+            accessibility: false,
+            screen_recording: false,
+        },
         session: None,
         hud_second: 0,
         close_to_tray: true,
@@ -273,7 +299,9 @@ impl App {
     pub fn pixels(&self, name: &MediaName) -> Option<(Pixels, Option<[u32; 2]>)> {
         let cache = self.cache.as_ref()?;
         let mut images = self.images.borrow_mut();
-        let img = images.entry(name.to_string()).or_insert_with(|| cache.file_scaled(self.media.join(name), 1280.0, 1.0));
+        let img = images
+            .entry(name.to_string())
+            .or_insert_with(|| cache.file_scaled(self.media.join(name), 1280.0, 1.0));
         Some((img.pixels().clone(), img.size()))
     }
 
@@ -293,7 +321,13 @@ impl App {
         self.close_to_tray = r.close_to_tray;
         self.show_hud = r.show_hud;
         self.loaded = true;
-        let interrupted: Vec<Id> = self.lib.guides.iter().filter(|g| g.recording).map(|g| g.id.clone()).collect();
+        let interrupted: Vec<Id> = self
+            .lib
+            .guides
+            .iter()
+            .filter(|g| g.recording)
+            .map(|g| g.id.clone())
+            .collect();
         for id in interrupted {
             self.update_guide(&id, |g| g.recording = false);
         }
@@ -333,7 +367,11 @@ impl App {
     }
 
     pub fn toggle_recording(&mut self, tx: &mut Tx) {
-        if self.recording().is_some() { self.stop_recording(tx) } else { self.start_recording(tx) }
+        if self.recording().is_some() {
+            self.stop_recording(tx)
+        } else {
+            self.start_recording(tx)
+        }
     }
 
     pub fn toggle_pause(&mut self) {
@@ -343,7 +381,9 @@ impl App {
     }
 
     pub fn stop_recording(&mut self, tx: &mut Tx) {
-        let Some((guide, _)) = self.recording() else { return };
+        let Some((guide, _)) = self.recording() else {
+            return;
+        };
         let guide = guide.clone();
         self.send(Cmd::StopRecording);
         self.modal = None;
@@ -422,19 +462,37 @@ impl App {
     }
 
     pub fn toggle_menu(&mut self, key: &str) {
-        self.menu = if self.menu.as_deref() == Some(key) { None } else { Some(key.to_string()) };
+        self.menu = if self.menu.as_deref() == Some(key) {
+            None
+        } else {
+            Some(key.to_string())
+        };
     }
 
     pub fn notify(&mut self, title: impl Into<String>, detail: Option<String>) {
-        self.notice = Some(Notice { title: title.into(), detail, path: None, error: false, until: self.clock + NOTICE_SECS });
+        self.notice = Some(Notice {
+            title: title.into(),
+            detail,
+            path: None,
+            error: false,
+            until: self.clock + NOTICE_SECS,
+        });
     }
 
     pub fn fail(&mut self, title: impl Into<String>, detail: impl Into<String>) {
-        self.notice = Some(Notice { title: title.into(), detail: Some(detail.into()), path: None, error: true, until: self.clock + NOTICE_SECS * 2.0 });
+        self.notice = Some(Notice {
+            title: title.into(),
+            detail: Some(detail.into()),
+            path: None,
+            error: true,
+            until: self.clock + NOTICE_SECS * 2.0,
+        });
     }
 
     pub fn update_guide(&mut self, id: &str, f: impl FnOnce(&mut Guide)) {
-        let Some(g) = self.lib.guide_mut(id) else { return };
+        let Some(g) = self.lib.guide_mut(id) else {
+            return;
+        };
         let before = g.clone();
         f(g);
         if *g == before {
@@ -443,18 +501,28 @@ impl App {
         g.updated = now();
         let g = g.clone();
         self.send(Cmd::SaveGuide(g));
-        let approved: Vec<Id> = self.lib.sops_using(id).into_iter().filter(|s| s.status == SopStatus::Approved).map(|s| s.id.clone()).collect();
+        let approved: Vec<Id> = self
+            .lib
+            .sops_using(id)
+            .into_iter()
+            .filter(|s| s.status == SopStatus::Approved)
+            .map(|s| s.id.clone())
+            .collect();
         for sid in &approved {
             self.update_sop(sid, |s| sop::set_status(s, SopStatus::Draft));
         }
         if !approved.is_empty() {
-            self.notify("Back to draft", Some("An approved SOP uses this guide, so it needs approving again.".into()));
+            self.notify(
+                "Back to draft",
+                Some("An approved SOP uses this guide, so it needs approving again.".into()),
+            );
         }
     }
 
     pub fn new_guide(&mut self) {
         let mut g = Guide::new("Untitled guide");
-        g.steps.push(Step::new(StepKind::Action, "Describe the first step"));
+        g.steps
+            .push(Step::new(StepKind::Action, "Describe the first step"));
         let id = g.id.clone();
         self.lib.guides.insert(0, g.clone());
         self.send(Cmd::SaveGuide(g));
@@ -466,7 +534,9 @@ impl App {
     }
 
     pub fn duplicate_guide(&mut self, id: &str) {
-        let Some(mut g) = self.lib.guide(id).cloned() else { return };
+        let Some(mut g) = self.lib.guide(id).cloned() else {
+            return;
+        };
         g.id = openscribe_core::model::new_id();
         g.title = format!("{} (copy)", g.title);
         g.recording = false;
@@ -483,9 +553,16 @@ impl App {
     }
 
     pub fn delete_guide(&mut self, id: &str) {
-        let Some(pos) = self.lib.guides.iter().position(|g| g.id == id) else { return };
+        let Some(pos) = self.lib.guides.iter().position(|g| g.id == id) else {
+            return;
+        };
         let g = self.lib.guides.remove(pos);
-        let using: Vec<Id> = self.lib.sops_using(id).into_iter().map(|s| s.id.clone()).collect();
+        let using: Vec<Id> = self
+            .lib
+            .sops_using(id)
+            .into_iter()
+            .map(|s| s.id.clone())
+            .collect();
         for sop in using {
             self.update_sop(&sop, |s| {
                 for sec in &mut s.sections {
@@ -504,7 +581,10 @@ impl App {
 
     fn discard_empty(&mut self, id: &str) {
         self.delete_guide(id);
-        self.notify("Nothing was recorded", Some("No clicks were captured, so no guide was saved.".into()));
+        self.notify(
+            "Nothing was recorded",
+            Some("No clicks were captured, so no guide was saved.".into()),
+        );
     }
 
     pub fn add_step(&mut self, guide: &str, after: Option<usize>, kind: StepKind) {
@@ -525,7 +605,11 @@ impl App {
 
     pub fn move_step(&mut self, guide: &str, index: usize, up: bool) {
         self.update_guide(guide, |g| {
-            let to = if up { index.checked_sub(1) } else { Some(index + 1) };
+            let to = if up {
+                index.checked_sub(1)
+            } else {
+                Some(index + 1)
+            };
             if let Some(to) = to.filter(|&t| t < g.steps.len()) {
                 g.steps.swap(index, to);
             }
@@ -559,10 +643,18 @@ impl App {
     }
 
     pub fn still_recording(&mut self, guides: &[Id]) -> bool {
-        let busy = guides.iter().any(|g| self.lib.guide(g).is_some_and(|g| g.recording));
+        let busy = guides
+            .iter()
+            .any(|g| self.lib.guide(g).is_some_and(|g| g.recording));
         if busy {
             self.menu = None;
-            self.notify("Still recording", Some("Stop the recording and wait a moment for its last steps, then try again.".into()));
+            self.notify(
+                "Still recording",
+                Some(
+                    "Stop the recording and wait a moment for its last steps, then try again."
+                        .into(),
+                ),
+            );
         }
         busy
     }
@@ -578,7 +670,9 @@ impl App {
     }
 
     pub fn update_sop(&mut self, id: &str, f: impl FnOnce(&mut Sop)) {
-        let Some(s) = self.lib.sop_mut(id) else { return };
+        let Some(s) = self.lib.sop_mut(id) else {
+            return;
+        };
         let before = s.clone();
         f(s);
         if *s == before {
@@ -598,18 +692,29 @@ impl App {
 
     pub fn open_new_sop(&mut self, guides: Vec<Id>) {
         let title = match guides.as_slice() {
-            [one] => self.lib.guide(one).map(|g| g.title.clone()).unwrap_or_default(),
+            [one] => self
+                .lib
+                .guide(one)
+                .map(|g| g.title.clone())
+                .unwrap_or_default(),
             _ => String::new(),
         };
         let mut t = TextEdit::new(title);
         t.anchor = 0;
         t.focused = true;
         self.menu = None;
-        self.modal = Some(Modal::NewSop(Box::new(NewSop { template: Template::Standard, title: t, guides, tried: false })));
+        self.modal = Some(Modal::NewSop(Box::new(NewSop {
+            template: Template::Standard,
+            title: t,
+            guides,
+            tried: false,
+        })));
     }
 
     pub fn create_sop(&mut self) {
-        let Some(Modal::NewSop(n)) = &mut self.modal else { return };
+        let Some(Modal::NewSop(n)) = &mut self.modal else {
+            return;
+        };
         let title = n.title.text.trim().to_string();
         if title.is_empty() {
             n.tried = true;
@@ -624,7 +729,9 @@ impl App {
     }
 
     pub fn delete_sop(&mut self, id: &str) {
-        let Some(pos) = self.lib.sops.iter().position(|s| s.id == id) else { return };
+        let Some(pos) = self.lib.sops.iter().position(|s| s.id == id) else {
+            return;
+        };
         let s = self.lib.sops.remove(pos);
         self.send(Cmd::DeleteSop(s.id));
         if matches!(&self.screen, Screen::Sop(x) if x == id) {
@@ -668,12 +775,22 @@ impl App {
     }
 
     pub fn export_sop(&mut self, id: &str, format: Format) {
-        let used: Vec<Id> = self.lib.sop(id).map(|s| s.guide_ids().cloned().collect()).unwrap_or_default();
+        let used: Vec<Id> = self
+            .lib
+            .sop(id)
+            .map(|s| s.guide_ids().cloned().collect())
+            .unwrap_or_default();
         if self.still_recording(&used) {
             return;
         }
         if let Some(s) = self.lib.sop(id).cloned() {
-            let lib = Library { guides: s.guide_ids().filter_map(|g| self.lib.guide(g).cloned()).collect(), ..Library::default() };
+            let lib = Library {
+                guides: s
+                    .guide_ids()
+                    .filter_map(|g| self.lib.guide(g).cloned())
+                    .collect(),
+                ..Library::default()
+            };
             self.send(Cmd::ExportSop(lib, s, format));
             self.notify(format!("Exporting {}…", format.label()), None);
         }
@@ -684,7 +801,13 @@ impl App {
         self.menu = None;
         let mut title = TextEdit::new("");
         title.focused = true;
-        self.modal = Some(Modal::Report(Box::new(Report { kind, title, body: TextEdit::new(""), diagnostics: true, tried: false })));
+        self.modal = Some(Modal::Report(Box::new(Report {
+            kind,
+            title,
+            body: TextEdit::new(""),
+            diagnostics: true,
+            tried: false,
+        })));
     }
 
     pub fn server_summary(&self) -> String {
@@ -697,17 +820,33 @@ impl App {
 
     pub fn submit_report(&mut self) {
         let screen = self.screen.name();
-        let diag = feedback::diagnostics(screen, self.lib.guides.len(), self.lib.sops.len(), &self.server_summary());
-        let Some(Modal::Report(r)) = &mut self.modal else { return };
+        let diag = feedback::diagnostics(
+            screen,
+            self.lib.guides.len(),
+            self.lib.sops.len(),
+            &self.server_summary(),
+        );
+        let Some(Modal::Report(r)) = &mut self.modal else {
+            return;
+        };
         if r.title.text.trim().is_empty() {
             r.tried = true;
             return;
         }
-        let f = feedback::new(r.kind, &r.title.text, &r.body.text, screen, r.diagnostics.then_some(diag));
+        let f = feedback::new(
+            r.kind,
+            &r.title.text,
+            &r.body.text,
+            screen,
+            r.diagnostics.then_some(diag),
+        );
         self.modal = None;
         self.lib.feedback.insert(0, f.clone());
         self.send(Cmd::SaveFeedback(f));
-        self.notify("Thanks — your report is saved", Some("Find it under Feedback, where you can send it to GitHub.".into()));
+        self.notify(
+            "Thanks — your report is saved",
+            Some("Find it under Feedback, where you can send it to GitHub.".into()),
+        );
     }
 
     pub fn issue_url(&self, id: &str) -> Option<String> {
@@ -732,18 +871,36 @@ impl App {
         match field {
             Field::GuideTitle => self.lib.guide(owner).map(|g| g.title.clone()),
             Field::GuideDescription => self.lib.guide(owner).map(|g| g.description.clone()),
-            Field::Step(id) => self.lib.guide(owner)?.steps.iter().find(|s| &s.id == id).map(|s| s.text.clone()),
+            Field::Step(id) => self
+                .lib
+                .guide(owner)?
+                .steps
+                .iter()
+                .find(|s| &s.id == id)
+                .map(|s| s.text.clone()),
             Field::SopTitle => self.lib.sop(owner).map(|s| s.title.clone()),
             Field::SopMeta(m) => self.lib.sop(owner).map(|s| match m {
                 Meta::Code => s.code.clone(),
                 Meta::Owner => s.owner.clone(),
                 Meta::Department => s.department.clone(),
             }),
-            Field::SectionTitle(id) => self.lib.sop(owner)?.sections.iter().find(|x| &x.id == id).map(|x| x.title.clone()),
-            Field::SectionBody(id) => self.lib.sop(owner)?.sections.iter().find(|x| &x.id == id).and_then(|x| match &x.body {
-                SectionBody::Text(t) => Some(t.clone()),
-                SectionBody::Guides(_) => None,
-            }),
+            Field::SectionTitle(id) => self
+                .lib
+                .sop(owner)?
+                .sections
+                .iter()
+                .find(|x| &x.id == id)
+                .map(|x| x.title.clone()),
+            Field::SectionBody(id) => self
+                .lib
+                .sop(owner)?
+                .sections
+                .iter()
+                .find(|x| &x.id == id)
+                .and_then(|x| match &x.body {
+                    SectionBody::Text(t) => Some(t.clone()),
+                    SectionBody::Guides(_) => None,
+                }),
         }
     }
 
@@ -755,19 +912,29 @@ impl App {
     }
 
     pub fn focus_field(&mut self, field: Field) {
-        let Some(owner) = self.current_owner() else { return };
-        if self.editing.as_ref().is_some_and(|e| e.field == field && e.owner == owner) {
+        let Some(owner) = self.current_owner() else {
+            return;
+        };
+        if self
+            .editing
+            .as_ref()
+            .is_some_and(|e| e.field == field && e.owner == owner)
+        {
             return;
         }
         self.commit_edit();
-        let Some(text) = self.field_text(&owner, &field) else { return };
+        let Some(text) = self.field_text(&owner, &field) else {
+            return;
+        };
         let mut edit = TextEdit::new(text);
         edit.focused = true;
         self.editing = Some(Editing { owner, field, edit });
     }
 
     pub fn is_editing(&self, field: &Field) -> bool {
-        self.editing.as_ref().is_some_and(|e| &e.field == field && self.current_owner().as_deref() == Some(e.owner.as_str()))
+        self.editing.as_ref().is_some_and(|e| {
+            &e.field == field && self.current_owner().as_deref() == Some(e.owner.as_str())
+        })
     }
 
     pub fn cancel_edit(&mut self) {
@@ -775,21 +942,35 @@ impl App {
     }
 
     pub fn commit_edit(&mut self) {
-        let Some(Editing { owner, field, edit }) = self.editing.take() else { return };
+        let Some(Editing { owner, field, edit }) = self.editing.take() else {
+            return;
+        };
         if self.field_text(&owner, &field).as_deref() == Some(edit.text.as_str()) {
             return;
         }
         let text = edit.text.clone();
         let trimmed = text.trim().to_string();
         match field {
-            Field::GuideTitle => self.update_guide(&owner, |g| g.title = if trimmed.is_empty() { "Untitled guide".into() } else { trimmed }),
+            Field::GuideTitle => self.update_guide(&owner, |g| {
+                g.title = if trimmed.is_empty() {
+                    "Untitled guide".into()
+                } else {
+                    trimmed
+                }
+            }),
             Field::GuideDescription => self.update_guide(&owner, |g| g.description = trimmed),
             Field::Step(id) => self.update_guide(&owner, |g| {
                 if let Some(s) = g.steps.iter_mut().find(|s| s.id == id) {
                     s.text = trimmed;
                 }
             }),
-            Field::SopTitle => self.update_sop(&owner, |s| s.title = if trimmed.is_empty() { "Untitled SOP".into() } else { trimmed }),
+            Field::SopTitle => self.update_sop(&owner, |s| {
+                s.title = if trimmed.is_empty() {
+                    "Untitled SOP".into()
+                } else {
+                    trimmed
+                }
+            }),
             Field::SopMeta(m) => self.update_sop(&owner, |s| match m {
                 Meta::Code => s.code = trimmed,
                 Meta::Owner => s.owner = trimmed,
@@ -797,7 +978,11 @@ impl App {
             }),
             Field::SectionTitle(id) => self.update_sop(&owner, |s| {
                 if let Some(x) = s.sections.iter_mut().find(|x| x.id == id) {
-                    x.title = if trimmed.is_empty() { "Untitled section".into() } else { trimmed };
+                    x.title = if trimmed.is_empty() {
+                        "Untitled section".into()
+                    } else {
+                        trimmed
+                    };
                 }
             }),
             Field::SectionBody(id) => self.update_sop(&owner, |s| {
@@ -810,12 +995,18 @@ impl App {
 
     pub fn set_close_to_tray(&mut self, on: bool) {
         self.close_to_tray = on;
-        self.send(Cmd::Setting("close_to_tray", if on { "on" } else { "off" }.into()));
+        self.send(Cmd::Setting(
+            "close_to_tray",
+            if on { "on" } else { "off" }.into(),
+        ));
     }
 
     pub fn set_show_hud(&mut self, on: bool) {
         self.show_hud = on;
-        self.send(Cmd::Setting("show_hud", if on { "on" } else { "off" }.into()));
+        self.send(Cmd::Setting(
+            "show_hud",
+            if on { "on" } else { "off" }.into(),
+        ));
     }
 
     pub fn set_theme(&mut self, t: ThemePref) {
@@ -834,7 +1025,10 @@ impl App {
             self.send(Cmd::Setting("repo", repo));
             self.notify("Issue repository saved", None);
         } else {
-            self.fail("That isn't a GitHub repository", "Use the form owner/name, like octocat/hello-world.");
+            self.fail(
+                "That isn't a GitHub repository",
+                "Use the form owner/name, like octocat/hello-world.",
+            );
         }
     }
 
@@ -845,7 +1039,10 @@ impl App {
                 self.send(Cmd::Listen(p));
                 self.server = Server::Starting;
             }
-            _ => self.fail("Pick a port from 1024 to 65535", "Ports below 1024 need administrator rights."),
+            _ => self.fail(
+                "Pick a port from 1024 to 65535",
+                "Ports below 1024 need administrator rights.",
+            ),
         }
     }
 
@@ -856,24 +1053,50 @@ impl App {
             Msg::Listening(Err(e)) => self.server = Server::Failed(e),
             Msg::Capture(c) => self.capture(c),
             Msg::Exported(Ok(path)) => {
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                self.notice = Some(Notice { title: "Export ready".into(), detail: Some(name), path: Some(path), error: false, until: self.clock + NOTICE_SECS * 2.0 });
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.notice = Some(Notice {
+                    title: "Export ready".into(),
+                    detail: Some(name),
+                    path: Some(path),
+                    error: false,
+                    until: self.clock + NOTICE_SECS * 2.0,
+                });
             }
             Msg::Exported(Err(e)) => self.fail("Export failed", e),
-            Msg::Imported { guide, steps, failed } => {
+            Msg::Imported {
+                guide,
+                steps,
+                failed,
+            } => {
                 let n = steps.len();
                 self.update_guide(&guide, |g| g.steps.extend(steps));
                 match (n, failed) {
-                    (0, _) => self.fail("Nothing imported", "Only PNG and JPEG screenshots can be added."),
-                    (n, 0) => self.notify(format!("Added {n} step{}", if n == 1 { "" } else { "s" }), None),
-                    (n, f) => self.notify(format!("Added {n} steps"), Some(format!("{f} file(s) weren't PNG or JPEG images."))),
+                    (0, _) => self.fail(
+                        "Nothing imported",
+                        "Only PNG and JPEG screenshots can be added.",
+                    ),
+                    (n, 0) => self.notify(
+                        format!("Added {n} step{}", if n == 1 { "" } else { "s" }),
+                        None,
+                    ),
+                    (n, f) => self.notify(
+                        format!("Added {n} steps"),
+                        Some(format!("{f} file(s) weren't PNG or JPEG images.")),
+                    ),
                 }
             }
             Msg::Desktop(d) => {
                 self.track_session(&d);
                 self.desktop = d;
             }
-            Msg::Retitle { guide, title, only_if } => {
+            Msg::Retitle {
+                guide,
+                title,
+                only_if,
+            } => {
                 if self.lib.guide(&guide).is_some_and(|g| g.title == only_if) {
                     self.update_guide(&guide, |g| g.title = title);
                 }
@@ -889,7 +1112,9 @@ impl App {
                 let title = g.title.clone();
                 self.lib.guides.insert(0, g.clone());
                 self.send(Cmd::SaveGuide(g));
-                if !matches!(self.screen, Screen::Guide(_) | Screen::Sop(_)) || self.editing.is_none() {
+                if !matches!(self.screen, Screen::Guide(_) | Screen::Sop(_))
+                    || self.editing.is_none()
+                {
                     self.go(Screen::Guide(id));
                 }
                 self.notify("Recording", Some(format!("Capturing “{title}”")));
@@ -900,7 +1125,9 @@ impl App {
                     session.last_step = Some(step.text.clone());
                 }
                 self.update_guide(&guide, |g| {
-                    let at = step.at.and_then(|t| g.steps.iter().position(|s| s.at.is_some_and(|a| a > t)));
+                    let at = step
+                        .at
+                        .and_then(|t| g.steps.iter().position(|s| s.at.is_some_and(|a| a > t)));
                     g.steps.insert(at.unwrap_or(g.steps.len()), step);
                 });
             }
@@ -914,13 +1141,20 @@ impl App {
                     g.recording = false;
                     n = g.action_count();
                 });
-                self.notify("Guide ready", Some(format!("{n} steps captured. Review and edit them, then share.")));
+                self.notify(
+                    "Guide ready",
+                    Some(format!(
+                        "{n} steps captured. Review and edit them, then share."
+                    )),
+                );
             }
         }
     }
 
     pub fn poll_inbox(&mut self) -> bool {
-        let Some(inbox) = &self.inbox else { return false };
+        let Some(inbox) = &self.inbox else {
+            return false;
+        };
         let msgs = inbox.drain();
         let changed = !msgs.is_empty();
         for m in msgs {

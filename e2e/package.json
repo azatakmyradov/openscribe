@@ -2,6 +2,10 @@
   "name": "openscribe-e2e",
   "private": true,
   "type": "module",
-  "scripts": { "e2e": "node record.mjs" },
-  "devDependencies": { "playwright": "1.65.2" }
+  "scripts": {
+    "e2e": "node record.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.65.2"
+  }
 }

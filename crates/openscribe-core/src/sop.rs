@@ -30,22 +30,40 @@ pub fn from_template(template: Template, title: &str, guides: &[Id]) -> Sop {
     let sections = match template {
         Template::Standard => vec![
             Section::text("Purpose", "Why this procedure exists and what it achieves."),
-            Section::text("Scope", "Who and what this procedure covers, and what it doesn't."),
-            Section::text("Roles & responsibilities", "- **Owner:** keeps this SOP current.\n- **Performer:** follows the procedure."),
-            Section::text("Prerequisites", "Access, tools and information needed before starting."),
+            Section::text(
+                "Scope",
+                "Who and what this procedure covers, and what it doesn't.",
+            ),
+            Section::text(
+                "Roles & responsibilities",
+                "- **Owner:** keeps this SOP current.\n- **Performer:** follows the procedure.",
+            ),
+            Section::text(
+                "Prerequisites",
+                "Access, tools and information needed before starting.",
+            ),
             procedure,
             Section::text("References", "Related policies, systems and documents."),
         ],
         Template::Quick => vec![
             Section::text("When to use this", "The situation this procedure is for."),
-            Section::text("Before you start", "- Access you need\n- Information to have ready"),
+            Section::text(
+                "Before you start",
+                "- Access you need\n- Information to have ready",
+            ),
             procedure,
         ],
         Template::Onboarding => vec![
-            Section::text("Welcome", "What the new starter will be able to do by the end."),
+            Section::text(
+                "Welcome",
+                "What the new starter will be able to do by the end.",
+            ),
             Section::text("Accounts & access", "- Email\n- Chat\n- Core systems"),
             procedure,
-            Section::text("First week", "- Day 1: setup\n- Day 2–3: shadowing\n- Day 4–5: first task"),
+            Section::text(
+                "First week",
+                "- Day 1: setup\n- Day 2–3: shadowing\n- Day 4–5: first task",
+            ),
             Section::text("Who to ask", "Names or channels for help."),
         ],
     };
@@ -60,7 +78,11 @@ pub fn from_template(template: Template, title: &str, guides: &[Id]) -> Sop {
         version: "0.1".into(),
         review_months: 12,
         sections,
-        revisions: vec![Revision { version: "0.1".into(), date: t, note: "Created".into() }],
+        revisions: vec![Revision {
+            version: "0.1".into(),
+            date: t,
+            note: "Created".into(),
+        }],
         created: t,
         updated: t,
     }
@@ -75,7 +97,10 @@ pub fn set_status(sop: &mut Sop, status: SopStatus) {
     let (major, minor) = parse_version(&sop.version);
     let (note, version) = match status {
         SopStatus::Approved => ("Approved".to_string(), format!("{}.0", major + 1)),
-        SopStatus::Draft if sop.status == SopStatus::Approved => ("Reopened for edits".into(), format!("{major}.{}", minor + 1)),
+        SopStatus::Draft if sop.status == SopStatus::Approved => (
+            "Reopened for edits".into(),
+            format!("{major}.{}", minor + 1),
+        ),
         SopStatus::InReview => ("Sent for review".into(), sop.version.clone()),
         SopStatus::Archived => ("Archived".into(), sop.version.clone()),
         SopStatus::Draft => ("Back to draft".into(), sop.version.clone()),
@@ -83,7 +108,11 @@ pub fn set_status(sop: &mut Sop, status: SopStatus) {
     sop.status = status;
     sop.version = version.clone();
     sop.updated = now();
-    sop.revisions.push(Revision { version, date: sop.updated, note });
+    sop.revisions.push(Revision {
+        version,
+        date: sop.updated,
+        note,
+    });
 }
 
 fn parse_version(v: &str) -> (u32, u32) {
@@ -100,7 +129,11 @@ pub fn add_text_section(sop: &mut Sop, title: &str) -> Id {
 }
 
 pub fn move_section(sop: &mut Sop, index: usize, up: bool) {
-    let to = if up { index.checked_sub(1) } else { Some(index + 1) };
+    let to = if up {
+        index.checked_sub(1)
+    } else {
+        Some(index + 1)
+    };
     if let Some(to) = to.filter(|&t| t < sop.sections.len()) {
         sop.sections.swap(index, to);
         sop.updated = now();
@@ -116,7 +149,11 @@ mod tests {
     fn templates_have_one_procedure() {
         for t in Template::ALL {
             let sop = from_template(t, "x", &["g1".into()]);
-            let procs: Vec<_> = sop.sections.iter().filter(|s| matches!(s.body, SectionBody::Guides(_))).collect();
+            let procs: Vec<_> = sop
+                .sections
+                .iter()
+                .filter(|s| matches!(s.body, SectionBody::Guides(_)))
+                .collect();
             assert_eq!(procs.len(), 1, "{t:?}");
             assert_eq!(sop.guide_ids().collect::<Vec<_>>(), vec!["g1"]);
             assert_eq!(sop.status, SopStatus::Draft);
@@ -139,7 +176,16 @@ mod tests {
         set_status(&mut sop, SopStatus::Approved);
         assert_eq!(sop.version, "2.0");
         let notes: Vec<_> = sop.revisions.iter().map(|r| r.note.as_str()).collect();
-        assert_eq!(notes, ["Created", "Sent for review", "Approved", "Reopened for edits", "Approved"]);
+        assert_eq!(
+            notes,
+            [
+                "Created",
+                "Sent for review",
+                "Approved",
+                "Reopened for edits",
+                "Approved"
+            ]
+        );
     }
 
     #[test]

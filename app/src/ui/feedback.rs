@@ -14,7 +14,9 @@ fn kind_dot(ui: &Ui, kind: FeedbackKind) -> El {
         FeedbackKind::Idea => ui.accent(),
         FeedbackKind::Question => ui.k.c.icon_faint,
     };
-    el().size(16.0, 16.0).center().child(el().size(8.0, 8.0).radius(4.0).fill(c))
+    el().size(16.0, 16.0)
+        .center()
+        .child(el().size(8.0, 8.0).radius(4.0).fill(c))
 }
 
 fn item(ui: &Ui, f: &Feedback) -> El {
@@ -54,24 +56,74 @@ fn item(ui: &Ui, f: &Feedback) -> El {
         .center_y()
         .child(send)
         .child(copy)
-        .child(ghost_icon(ui, &rune_kit::glyphs::CHECK, if resolved { "Reopen" } else { "Mark resolved" }, move |s: &mut App| s.set_resolved(&toggle, !resolved)).key(format!("resolve-{}", f.id)))
-        .child(ghost_icon(ui, &theme::TRASH, "Delete", move |s: &mut App| s.delete_feedback(&del)).key(format!("delete-{}", f.id)));
-    let meta = format!("{} · {} · {}", f.kind.label(), f.screen, ago(f.created, ui.s.wall));
-    let meta = if f.body.is_empty() { meta } else { format!("{}\n{meta}", f.body) };
-    common::item(ui, &format!("feedback-{}", f.id), Some(kind_dot(ui, f.kind)), &f.title, Some(meta), Some(actions)).hover_group()
+        .child(
+            ghost_icon(
+                ui,
+                &rune_kit::glyphs::CHECK,
+                if resolved { "Reopen" } else { "Mark resolved" },
+                move |s: &mut App| s.set_resolved(&toggle, !resolved),
+            )
+            .key(format!("resolve-{}", f.id)),
+        )
+        .child(
+            ghost_icon(ui, &theme::TRASH, "Delete", move |s: &mut App| {
+                s.delete_feedback(&del)
+            })
+            .key(format!("delete-{}", f.id)),
+        );
+    let meta = format!(
+        "{} · {} · {}",
+        f.kind.label(),
+        f.screen,
+        ago(f.created, ui.s.wall)
+    );
+    let meta = if f.body.is_empty() {
+        meta
+    } else {
+        format!("{}\n{meta}", f.body)
+    };
+    common::item(
+        ui,
+        &format!("feedback-{}", f.id),
+        Some(kind_dot(ui, f.kind)),
+        &f.title,
+        Some(meta),
+        Some(actions),
+    )
+    .hover_group()
 }
 
 pub fn view(ui: &Ui, _layer: &mut Vec<El>) -> common::Page {
     let s = ui.s;
-    let report = common::secondary(ui, "Report an issue", Some(&theme::BUG), |s: &mut App| s.open_report(FeedbackKind::Bug)).key("feedback-report");
+    let report = common::secondary(ui, "Report an issue", Some(&theme::BUG), |s: &mut App| {
+        s.open_report(FeedbackKind::Bug)
+    })
+    .key("feedback-report");
     if s.lib.feedback.is_empty() {
-        let body = common::empty(ui, &theme::FEEDBACK, "No reports yet", &format!("Report a bug or idea from anywhere with {}", crate::REPORT_SHORTCUT), None);
+        let body = common::empty(
+            ui,
+            &theme::FEEDBACK,
+            "No reports yet",
+            &format!(
+                "Report a bug or idea from anywhere with {}",
+                crate::REPORT_SHORTCUT
+            ),
+            None,
+        );
         return pane(ui, "feedback", "Feedback", false, vec![report], body);
     }
     let mut list: Vec<&Feedback> = s.lib.feedback.iter().collect();
     list.sort_by_key(|f| -f.created);
-    let open: Vec<El> = list.iter().filter(|f| !f.resolved).map(|f| item(ui, f)).collect();
-    let done: Vec<El> = list.iter().filter(|f| f.resolved).map(|f| item(ui, f)).collect();
+    let open: Vec<El> = list
+        .iter()
+        .filter(|f| !f.resolved)
+        .map(|f| item(ui, f))
+        .collect();
+    let done: Vec<El> = list
+        .iter()
+        .filter(|f| f.resolved)
+        .map(|f| item(ui, f))
+        .collect();
     let mut body = common::stack();
     if !open.is_empty() {
         body = body.child(common::section(ui, "open", "Open", open));

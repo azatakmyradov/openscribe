@@ -24,24 +24,47 @@ impl Store {
     /// Opens (or creates) the library in `dir`: `library.db` and `media/`.
     pub fn open(dir: &Path) -> Result<Store> {
         std::fs::create_dir_all(dir.join("media")).map_err(err)?;
-        let lock = std::fs::File::options().create(true).truncate(false).write(true).open(dir.join("library.lock")).map_err(err)?;
+        let lock = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join("library.lock"))
+            .map_err(err)?;
         match lock.try_lock() {
             Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => return Err("OpenScribe is already open with this library. Switch to that window instead.".into()),
-            Err(std::fs::TryLockError::Error(e)) => return Err(format!("Couldn't lock the library: {e}")),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(
+                    "OpenScribe is already open with this library. Switch to that window instead."
+                        .into(),
+                );
+            }
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(format!("Couldn't lock the library: {e}"));
+            }
         }
         let conn = Connection::open(dir.join("library.db")).map_err(err)?;
-        conn.pragma_update(None, "journal_mode", "WAL").map_err(err)?;
-        conn.pragma_update(None, "synchronous", "NORMAL").map_err(err)?;
-        let store = Store { conn, media: dir.join("media"), _lock: lock };
+        conn.pragma_update(None, "journal_mode", "WAL")
+            .map_err(err)?;
+        conn.pragma_update(None, "synchronous", "NORMAL")
+            .map_err(err)?;
+        let store = Store {
+            conn,
+            media: dir.join("media"),
+            _lock: lock,
+        };
         store.migrate()?;
         Ok(store)
     }
 
     fn migrate(&self) -> Result<()> {
-        let version: i32 = self.conn.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(err)?;
+        let version: i32 = self
+            .conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .map_err(err)?;
         if version > SCHEMA_VERSION {
-            return Err(format!("library was written by a newer OpenScribe (schema {version})"));
+            return Err(format!(
+                "library was written by a newer OpenScribe (schema {version})"
+            ));
         }
         if version < 1 {
             self.conn
@@ -99,7 +122,10 @@ impl Store {
     }
 
     pub fn delete_guide(&self, id: &str) -> Result<()> {
-        self.conn.execute("DELETE FROM guides WHERE id = ?1", [id]).map(drop).map_err(err)
+        self.conn
+            .execute("DELETE FROM guides WHERE id = ?1", [id])
+            .map(drop)
+            .map_err(err)
     }
 
     pub fn save_sop(&self, s: &Sop) -> Result<()> {
@@ -114,7 +140,10 @@ impl Store {
     }
 
     pub fn delete_sop(&self, id: &str) -> Result<()> {
-        self.conn.execute("DELETE FROM sops WHERE id = ?1", [id]).map(drop).map_err(err)
+        self.conn
+            .execute("DELETE FROM sops WHERE id = ?1", [id])
+            .map(drop)
+            .map_err(err)
     }
 
     pub fn save_feedback(&self, f: &Feedback) -> Result<()> {
@@ -129,11 +158,18 @@ impl Store {
     }
 
     pub fn delete_feedback(&self, id: &str) -> Result<()> {
-        self.conn.execute("DELETE FROM feedback WHERE id = ?1", [id]).map(drop).map_err(err)
+        self.conn
+            .execute("DELETE FROM feedback WHERE id = ?1", [id])
+            .map(drop)
+            .map_err(err)
     }
 
     pub fn setting(&self, key: &str) -> Option<String> {
-        self.conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).ok()
+        self.conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+                r.get(0)
+            })
+            .ok()
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
@@ -147,8 +183,11 @@ impl Store {
     }
 
     pub fn sweep_media(&self, lib: &Library) -> Result<usize> {
-        let used: std::collections::HashSet<&str> =
-            lib.guides.iter().flat_map(|g| g.steps.iter().filter_map(|s| s.image.as_deref())).collect();
+        let used: std::collections::HashSet<&str> = lib
+            .guides
+            .iter()
+            .flat_map(|g| g.steps.iter().filter_map(|s| s.image.as_deref()))
+            .collect();
         let mut removed = 0;
         for entry in std::fs::read_dir(&self.media).map_err(err)? {
             let entry = entry.map_err(err)?;
@@ -174,8 +213,16 @@ pub fn put_media(media: &Path, bytes: &[u8], ext: &str) -> Result<MediaName> {
 }
 
 fn content_hash(bytes: &[u8]) -> String {
-    let fnv = |seed: u64| bytes.iter().fold(seed, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
-    format!("{:016x}{:016x}", fnv(0xcbf2_9ce4_8422_2325), fnv(0x6c62_272e_07bb_0142))
+    let fnv = |seed: u64| {
+        bytes.iter().fold(seed, |h, b| {
+            (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+        })
+    };
+    format!(
+        "{:016x}{:016x}",
+        fnv(0xcbf2_9ce4_8422_2325),
+        fnv(0x6c62_272e_07bb_0142)
+    )
 }
 
 #[cfg(test)]
@@ -191,12 +238,21 @@ mod tests {
         let mut step = Step::new(StepKind::Action, "Click **Invite**");
         step.image = Some(put_media(store.media_dir(), b"png-bytes", "png").unwrap());
         step.click = Some((0.5, 0.25));
-        step.redactions.push(Rect { x: 0.1, y: 0.1, w: 0.2, h: 0.1 });
+        step.redactions.push(Rect {
+            x: 0.1,
+            y: 0.1,
+            w: 0.2,
+            h: 0.1,
+        });
         g.steps.push(step);
         store.save_guide(&g).unwrap();
         g.title = "Invite teammates".into();
         store.save_guide(&g).unwrap();
-        let mut sop = crate::sop::from_template(crate::sop::Template::Standard, "Onboarding", &[g.id.clone()]);
+        let mut sop = crate::sop::from_template(
+            crate::sop::Template::Standard,
+            "Onboarding",
+            &[g.id.clone()],
+        );
         sop.owner = "Ops".into();
         store.save_sop(&sop).unwrap();
         let fb = crate::feedback::new(FeedbackKind::Idea, "Dark mode", "Please", "Home", None);
@@ -217,7 +273,12 @@ mod tests {
         let orphan = put_media(store.media_dir(), b"orphan", "jpg").unwrap();
         assert_eq!(store.sweep_media(&lib).unwrap(), 1);
         assert!(!store.media_dir().join(&orphan).exists());
-        assert!(store.media_dir().join(g.steps[0].image.as_deref().unwrap()).exists());
+        assert!(
+            store
+                .media_dir()
+                .join(g.steps[0].image.as_deref().unwrap())
+                .exists()
+        );
         store.delete_guide(&g.id).unwrap();
         assert!(store.load().unwrap().guides.is_empty());
     }

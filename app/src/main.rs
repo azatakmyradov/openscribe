@@ -12,7 +12,11 @@ mod theme;
 mod ui;
 mod worker;
 
-pub const REPORT_SHORTCUT: &str = if cfg!(target_os = "macos") { "⇧⌘F" } else { "Ctrl+Shift+F" };
+pub const REPORT_SHORTCUT: &str = if cfg!(target_os = "macos") {
+    "⇧⌘F"
+} else {
+    "Ctrl+Shift+F"
+};
 
 pub const TITLEBAR_H: f32 = 48.0;
 
@@ -49,7 +53,11 @@ fn poll(s: &mut App, t: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     s.wall = wall;
-    if openscribe_native::SUPPORTED && s.permissions_needed && (matches!(s.modal, Some(state::Modal::Permissions)) || s.screen == state::Screen::Settings) {
+    if openscribe_native::SUPPORTED
+        && s.permissions_needed
+        && (matches!(s.modal, Some(state::Modal::Permissions))
+            || s.screen == state::Screen::Settings)
+    {
         let now = state::Permissions::check();
         changed |= now != s.permissions;
         s.permissions = now;
@@ -98,7 +106,11 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
     }
-    let back = if cfg!(target_os = "macos") { ev.mods.cmd && ev.is_command('[') } else { ev.mods.alt && ev.key == Key::Left };
+    let back = if cfg!(target_os = "macos") {
+        ev.mods.cmd && ev.is_command('[')
+    } else {
+        ev.mods.alt && ev.key == Key::Left
+    };
     if back {
         if s.modal.is_none() {
             s.back();
@@ -110,12 +122,18 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if ev.is_command('/') {
         if !busy {
-            s.modal = if s.modal.is_some() { None } else { Some(Modal::Shortcuts) };
+            s.modal = if s.modal.is_some() {
+                None
+            } else {
+                Some(Modal::Shortcuts)
+            };
         }
         return true;
     }
     if s.modal.is_some() {
-        return ['1', '2', '3', ',', 'n', 'r', 'f'].into_iter().any(|c| ev.is_command(c));
+        return ['1', '2', '3', ',', 'n', 'r', 'f']
+            .into_iter()
+            .any(|c| ev.is_command(c));
     }
     let to = |c: char| match c {
         '1' => Some(Screen::Guides),
@@ -124,7 +142,11 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         ',' => Some(Screen::Settings),
         _ => None,
     };
-    if let Some(screen) = ['1', '2', '3', ','].into_iter().find(|c| ev.is_command(*c)).and_then(to) {
+    if let Some(screen) = ['1', '2', '3', ',']
+        .into_iter()
+        .find(|c| ev.is_command(*c))
+        .and_then(to)
+    {
         s.go(screen);
         return true;
     }
@@ -169,7 +191,11 @@ fn main() {
     app = if cfg!(windows) {
         app.titlebar(rune::Titlebar::new(TITLEBAR_H))
     } else {
-        app.chrome(Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true })
+        app.chrome(Chrome {
+            full_size_content: true,
+            traffic_lights: Some((16.0, 25.0)),
+            drag_regions: true,
+        })
     };
     if cfg!(target_os = "macos") {
         app = menus::install(app);
@@ -183,11 +209,26 @@ fn main() {
         .turn_scope(|_| {}, |s: &mut App| shell::sync(s))
         .on_close_request(close_request)
         .on_reopen(|_: &mut App, visible: bool, _: &mut Tx| !visible && shell::show_main())
-        .global_shortcut_named(keys::RECORD, "record", "Start or stop recording", |s: &mut App, tx: &mut Tx| s.toggle_recording(tx))
-        .global_shortcut_named(keys::PAUSE, "pause", "Pause or resume recording", |s: &mut App, _: &mut Tx| s.toggle_pause())
-        .global_shortcut_named(keys::SHOW, "show", "Show OpenScribe", |_: &mut App, _: &mut Tx| {
-            shell::show_main();
-        })
+        .global_shortcut_named(
+            keys::RECORD,
+            "record",
+            "Start or stop recording",
+            |s: &mut App, tx: &mut Tx| s.toggle_recording(tx),
+        )
+        .global_shortcut_named(
+            keys::PAUSE,
+            "pause",
+            "Pause or resume recording",
+            |s: &mut App, _: &mut Tx| s.toggle_pause(),
+        )
+        .global_shortcut_named(
+            keys::SHOW,
+            "show",
+            "Show OpenScribe",
+            |_: &mut App, _: &mut Tx| {
+                shell::show_main();
+            },
+        )
         .on_quit(|s: &mut App, _: &mut Tx| s.shut_down())
         .run();
 }

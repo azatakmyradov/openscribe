@@ -72,5 +72,7 @@ pub fn install(app: RuneApp<App>) -> RuneApp<App> {
         .id("dock-new")
         .dock(),
     ];
-    items.into_iter().fold(app.standard_menus(), RuneApp::menu_item)
+    items
+        .into_iter()
+        .fold(app.standard_menus(), RuneApp::menu_item)
 }

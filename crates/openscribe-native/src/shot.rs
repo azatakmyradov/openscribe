@@ -28,31 +28,52 @@ pub(crate) fn capture(x: f64, y: f64, target: Option<Bounds>) -> Option<Shot> {
     }
     let image = monitor.capture_image().ok()?;
     let jpeg = encode(shrink(image))?;
-    let monitor = Bounds { x: area.x, y: area.y, w: area.w, h: area.h };
-    Some(Shot { jpeg, click: Some(point_fraction(&area, x, y)), target: target.and_then(|b| bounds_fraction(&area, b)), monitor, masks: Vec::new() })
+    let monitor = Bounds {
+        x: area.x,
+        y: area.y,
+        w: area.w,
+        h: area.h,
+    };
+    Some(Shot {
+        jpeg,
+        click: Some(point_fraction(&area, x, y)),
+        target: target.and_then(|b| bounds_fraction(&area, b)),
+        monitor,
+        masks: Vec::new(),
+    })
 }
 
 fn shrink(image: RgbaImage) -> RgbaImage {
     if image.width() <= MAX_WIDTH {
         return image;
     }
-    let height = (u64::from(image.height()) * u64::from(MAX_WIDTH) / u64::from(image.width())).max(1) as u32;
+    let height =
+        (u64::from(image.height()) * u64::from(MAX_WIDTH) / u64::from(image.width())).max(1) as u32;
     imageops::resize(&image, MAX_WIDTH, height, FilterType::Triangle)
 }
 
 fn encode(image: RgbaImage) -> Option<Vec<u8>> {
     let rgb = DynamicImage::ImageRgba8(image).into_rgb8();
     let mut jpeg = Vec::new();
-    JpegEncoder::new_with_quality(&mut jpeg, JPEG_QUALITY).encode_image(&rgb).ok()?;
+    JpegEncoder::new_with_quality(&mut jpeg, JPEG_QUALITY)
+        .encode_image(&rgb)
+        .ok()?;
     Some(jpeg)
 }
 
 fn unit(v: f64) -> f64 {
-    if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 }
+    if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
 }
 
 fn point_fraction(area: &Area, x: f64, y: f64) -> (f32, f32) {
-    (unit((x - area.x) / area.w) as f32, unit((y - area.y) / area.h) as f32)
+    (
+        unit((x - area.x) / area.w) as f32,
+        unit((y - area.y) / area.h) as f32,
+    )
 }
 
 fn bounds_fraction(area: &Area, b: Bounds) -> Option<[f32; 4]> {
@@ -60,5 +81,10 @@ fn bounds_fraction(area: &Area, b: Bounds) -> Option<[f32; 4]> {
     let top = unit((b.y - area.y) / area.h);
     let right = unit((b.x + b.w - area.x) / area.w);
     let bottom = unit((b.y + b.h - area.y) / area.h);
-    (right > left && bottom > top).then_some([left as f32, top as f32, (right - left) as f32, (bottom - top) as f32])
+    (right > left && bottom > top).then_some([
+        left as f32,
+        top as f32,
+        (right - left) as f32,
+        (bottom - top) as f32,
+    ])
 }
