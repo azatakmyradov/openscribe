@@ -1,0 +1,7 @@
+*.md
+*.yml
+*.yaml
+package-lock.json
+target/
+site/public/privacy.html
+.wrangler/
