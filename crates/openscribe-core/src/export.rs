@@ -13,7 +13,12 @@ enum Block {
     Meta(Vec<(&'static str, String)>),
     Heading(String),
     Text(String),
-    Step { number: Option<usize>, kind: StepKind, text: String, image: Option<Vec<u8>> },
+    Step {
+        number: Option<usize>,
+        kind: StepKind,
+        text: String,
+        image: Option<Vec<u8>>,
+    },
     Revisions(Vec<(String, String, String)>),
 }
 
@@ -30,9 +35,13 @@ const REDACTED: Rgba<u8> = Rgba([82, 82, 91, 255]);
 /// The screenshot as it should leave the app: redactions covered, the clicked
 /// element outlined and the click ringed.
 pub fn render_step_image(media: &Path, step: &Step) -> Result<Option<Vec<u8>>> {
-    let Some(name) = step.image.as_deref() else { return Ok(None) };
+    let Some(name) = step.image.as_deref() else {
+        return Ok(None);
+    };
     let bytes = std::fs::read(media.join(name)).map_err(|e| format!("{name}: {e}"))?;
-    let mut img = image::load_from_memory(&bytes).map_err(|e| format!("{name}: {e}"))?.to_rgba8();
+    let mut img = image::load_from_memory(&bytes)
+        .map_err(|e| format!("{name}: {e}"))?
+        .to_rgba8();
     for r in &step.redactions {
         cover(&mut img, *r);
     }
@@ -43,7 +52,8 @@ pub fn render_step_image(media: &Path, step: &Step) -> Result<Option<Vec<u8>>> {
         ring(&mut img, x, y);
     }
     let mut out = Cursor::new(Vec::new());
-    img.write_to(&mut out, ImageFormat::Png).map_err(|e| e.to_string())?;
+    img.write_to(&mut out, ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
     Ok(Some(out.into_inner()))
 }
 
@@ -126,12 +136,24 @@ fn guide_doc(g: &Guide, media: &Path) -> Result<Doc> {
     }
     guide_blocks(g, media, &mut blocks)?;
     let subtitle = format!("{} steps · updated {}", g.action_count(), date(g.updated));
-    Ok(Doc { base: slug(&g.title), title: g.title.clone(), subtitle, blocks })
+    Ok(Doc {
+        base: slug(&g.title),
+        title: g.title.clone(),
+        subtitle,
+        blocks,
+    })
 }
 
 fn sop_doc(lib: &Library, sop: &Sop, media: &Path) -> Result<Doc> {
-    let mut meta = vec![("Status", sop.status.label().to_string()), ("Version", sop.version.clone())];
-    for (k, v) in [("Document ID", &sop.code), ("Owner", &sop.owner), ("Department", &sop.department)] {
+    let mut meta = vec![
+        ("Status", sop.status.label().to_string()),
+        ("Version", sop.version.clone()),
+    ];
+    for (k, v) in [
+        ("Document ID", &sop.code),
+        ("Owner", &sop.owner),
+        ("Department", &sop.department),
+    ] {
         if !v.trim().is_empty() {
             meta.push((k, v.clone()));
         }
@@ -153,7 +175,12 @@ fn sop_doc(lib: &Library, sop: &Sop, media: &Path) -> Result<Doc> {
                 }
                 for (n, g) in guides.iter().enumerate() {
                     if guides.len() > 1 {
-                        blocks.push(Block::Step { number: None, kind: StepKind::Heading, text: format!("Part {}: {}", n + 1, g.title), image: None });
+                        blocks.push(Block::Step {
+                            number: None,
+                            kind: StepKind::Heading,
+                            text: format!("Part {}: {}", n + 1, g.title),
+                            image: None,
+                        });
                     }
                     guide_blocks(g, media, &mut blocks)?;
                 }
@@ -161,9 +188,23 @@ fn sop_doc(lib: &Library, sop: &Sop, media: &Path) -> Result<Doc> {
         }
     }
     blocks.push(Block::Heading("Revision history".into()));
-    blocks.push(Block::Revisions(sop.revisions.iter().map(|r| (r.version.clone(), date(r.date), r.note.clone())).collect()));
-    let subtitle = if sop.code.trim().is_empty() { "Standard operating procedure".into() } else { format!("Standard operating procedure · {}", sop.code) };
-    Ok(Doc { base: format!("{}-sop", slug(&sop.title)), title: sop.title.clone(), subtitle, blocks })
+    blocks.push(Block::Revisions(
+        sop.revisions
+            .iter()
+            .map(|r| (r.version.clone(), date(r.date), r.note.clone()))
+            .collect(),
+    ));
+    let subtitle = if sop.code.trim().is_empty() {
+        "Standard operating procedure".into()
+    } else {
+        format!("Standard operating procedure · {}", sop.code)
+    };
+    Ok(Doc {
+        base: format!("{}-sop", slug(&sop.title)),
+        title: sop.title.clone(),
+        subtitle,
+        blocks,
+    })
 }
 
 pub fn slug(s: &str) -> String {
@@ -175,8 +216,16 @@ pub fn slug(s: &str) -> String {
             out.push('-');
         }
     }
-    let out = out.trim_end_matches('-').chars().take(60).collect::<String>();
-    if out.is_empty() { "untitled".into() } else { out }
+    let out = out
+        .trim_end_matches('-')
+        .chars()
+        .take(60)
+        .collect::<String>();
+    if out.is_empty() {
+        "untitled".into()
+    } else {
+        out
+    }
 }
 
 fn callout(kind: StepKind) -> Option<(&'static str, &'static str)> {
@@ -203,7 +252,11 @@ fn md_text(s: &str) -> String {
 }
 
 fn to_markdown(doc: &Doc, image_dir: &str, images: &mut Vec<(String, Vec<u8>)>) -> String {
-    let mut md = format!("# {}\n\n_{}_\n", md_literal(&doc.title), md_literal(&doc.subtitle));
+    let mut md = format!(
+        "# {}\n\n_{}_\n",
+        md_literal(&doc.title),
+        md_literal(&doc.subtitle)
+    );
     for b in &doc.blocks {
         md.push('\n');
         match b {
@@ -215,8 +268,17 @@ fn to_markdown(doc: &Doc, image_dir: &str, images: &mut Vec<(String, Vec<u8>)>) 
             }
             Block::Heading(h) => md.push_str(&format!("## {}\n", md_literal(h))),
             Block::Text(t) => md.push_str(&format!("{}\n", md_text(t))),
-            Block::Step { kind: StepKind::Heading, text, .. } => md.push_str(&format!("### {}\n", md_literal(&plain(text)))),
-            Block::Step { number, kind, text, image } => {
+            Block::Step {
+                kind: StepKind::Heading,
+                text,
+                ..
+            } => md.push_str(&format!("### {}\n", md_literal(&plain(text)))),
+            Block::Step {
+                number,
+                kind,
+                text,
+                image,
+            } => {
                 let text = &md_text(text);
                 match (callout(*kind), number) {
                     (Some((tag, _)), _) => md.push_str(&format!("> [!{tag}]\n> {text}\n")),
@@ -225,14 +287,21 @@ fn to_markdown(doc: &Doc, image_dir: &str, images: &mut Vec<(String, Vec<u8>)>) 
                 }
                 if let Some(bytes) = image {
                     let name = format!("step-{:03}.png", images.len() + 1);
-                    md.push_str(&format!("\n![{}]({image_dir}/{name})\n", plain(text).replace(['[', ']', '\\'], "")));
+                    md.push_str(&format!(
+                        "\n![{}]({image_dir}/{name})\n",
+                        plain(text).replace(['[', ']', '\\'], "")
+                    ));
                     images.push((name, bytes.clone()));
                 }
             }
             Block::Revisions(rows) => {
                 md.push_str("| Version | Date | Change |\n|---|---|---|\n");
                 for (v, d, n) in rows {
-                    md.push_str(&format!("| {} | {d} | {} |\n", md_literal(v), md_literal(n)));
+                    md.push_str(&format!(
+                        "| {} | {d} | {} |\n",
+                        md_literal(v),
+                        md_literal(n)
+                    ));
                 }
             }
         }
@@ -241,16 +310,27 @@ fn to_markdown(doc: &Doc, image_dir: &str, images: &mut Vec<(String, Vec<u8>)>) 
 }
 
 fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 fn inline(s: &str) -> String {
     let mut out = String::new();
     for (i, part) in esc(s).split("**").enumerate() {
-        if i % 2 == 1 { out.push_str(&format!("<strong>{part}</strong>")) } else { out.push_str(part) }
+        if i % 2 == 1 {
+            out.push_str(&format!("<strong>{part}</strong>"))
+        } else {
+            out.push_str(part)
+        }
     }
     let t = out.trim();
-    if t.len() > 2 && t.starts_with('_') && t.ends_with('_') { format!("<em>{}</em>", &t[1..t.len() - 1]) } else { out }
+    if t.len() > 2 && t.starts_with('_') && t.ends_with('_') {
+        format!("<em>{}</em>", &t[1..t.len() - 1])
+    } else {
+        out
+    }
 }
 
 fn text_html(t: &str) -> String {
@@ -312,16 +392,35 @@ fn to_html(doc: &Doc) -> String {
             }
             Block::Heading(t) => h.push_str(&format!("<h2>{}</h2>", esc(t))),
             Block::Text(t) => h.push_str(&text_html(t)),
-            Block::Step { kind: StepKind::Heading, text, .. } => h.push_str(&format!("<h3>{}</h3>", inline(text))),
-            Block::Step { number, kind, text, image } => {
+            Block::Step {
+                kind: StepKind::Heading,
+                text,
+                ..
+            } => h.push_str(&format!("<h3>{}</h3>", inline(text))),
+            Block::Step {
+                number,
+                kind,
+                text,
+                image,
+            } => {
                 let img = image.as_ref().map(|b| {
                     let data = base64::engine::general_purpose::STANDARD.encode(b);
-                    format!("<img alt=\"{}\" src=\"data:image/png;base64,{data}\">", esc(&plain(text)))
+                    format!(
+                        "<img alt=\"{}\" src=\"data:image/png;base64,{data}\">",
+                        esc(&plain(text))
+                    )
                 });
                 match (callout(*kind), number) {
                     (Some((_, label)), _) => {
-                        let class = if *kind == StepKind::Tip { "tip" } else { "alert" };
-                        h.push_str(&format!("<div class=\"callout {class}\"><strong>{label}:</strong> {}</div>", inline(text)));
+                        let class = if *kind == StepKind::Tip {
+                            "tip"
+                        } else {
+                            "alert"
+                        };
+                        h.push_str(&format!(
+                            "<div class=\"callout {class}\"><strong>{label}:</strong> {}</div>",
+                            inline(text)
+                        ));
                     }
                     (None, n) => h.push_str(&format!(
                         "<div class=\"step\"><div class=\"num\">{}</div><div>{}{}</div></div>",
@@ -334,7 +433,11 @@ fn to_html(doc: &Doc) -> String {
             Block::Revisions(rows) => {
                 h.push_str("<table><tr><th>Version</th><th>Date</th><th>Change</th></tr>");
                 for (v, d, n) in rows {
-                    h.push_str(&format!("<tr><td>{}</td><td>{d}</td><td>{}</td></tr>", esc(v), esc(n)));
+                    h.push_str(&format!(
+                        "<tr><td>{}</td><td>{d}</td><td>{}</td></tr>",
+                        esc(v),
+                        esc(n)
+                    ));
                 }
                 h.push_str("</table>");
             }
@@ -344,10 +447,19 @@ fn to_html(doc: &Doc) -> String {
     h
 }
 
-fn reserve(out_dir: &Path, base: &str, ext: &str, with_images: bool) -> Result<(String, std::fs::File)> {
+fn reserve(
+    out_dir: &Path,
+    base: &str,
+    ext: &str,
+    with_images: bool,
+) -> Result<(String, std::fs::File)> {
     std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
     for n in 1..1000 {
-        let name = if n == 1 { base.to_string() } else { format!("{base}-{n}") };
+        let name = if n == 1 {
+            base.to_string()
+        } else {
+            format!("{base}-{n}")
+        };
         let path = out_dir.join(format!("{name}.{ext}"));
         let file = match std::fs::File::create_new(&path) {
             Ok(f) => f,
@@ -372,7 +484,10 @@ fn reserve(out_dir: &Path, base: &str, ext: &str, with_images: bool) -> Result<(
 
 fn write_markdown(doc: &Doc, out_dir: &Path) -> Result<PathBuf> {
     let mut images = Vec::new();
-    let has_images = doc.blocks.iter().any(|b| matches!(b, Block::Step { image: Some(_), .. }));
+    let has_images = doc
+        .blocks
+        .iter()
+        .any(|b| matches!(b, Block::Step { image: Some(_), .. }));
     let (base, mut file) = reserve(out_dir, &doc.base, "md", has_images)?;
     let image_dir = format!("{base}-images");
     let md = to_markdown(doc, &image_dir, &mut images);
@@ -385,7 +500,8 @@ fn write_markdown(doc: &Doc, out_dir: &Path) -> Result<PathBuf> {
 
 fn write_html(doc: &Doc, out_dir: &Path) -> Result<PathBuf> {
     let (base, mut file) = reserve(out_dir, &doc.base, "html", false)?;
-    file.write_all(to_html(doc).as_bytes()).map_err(|e| e.to_string())?;
+    file.write_all(to_html(doc).as_bytes())
+        .map_err(|e| e.to_string())?;
     Ok(out_dir.join(format!("{base}.html")))
 }
 
@@ -412,7 +528,13 @@ pub fn export_guide(g: &Guide, media: &Path, out_dir: &Path, format: Format) -> 
     }
 }
 
-pub fn export_sop(lib: &Library, sop: &Sop, media: &Path, out_dir: &Path, format: Format) -> Result<PathBuf> {
+pub fn export_sop(
+    lib: &Library,
+    sop: &Sop,
+    media: &Path,
+    out_dir: &Path,
+    format: Format,
+) -> Result<PathBuf> {
     let doc = sop_doc(lib, sop, media)?;
     match format {
         Format::Markdown => write_markdown(&doc, out_dir),
@@ -430,7 +552,12 @@ pub fn guide_text(g: &Guide) -> String {
             .steps
             .iter()
             .enumerate()
-            .map(|(i, s)| Block::Step { number: g.step_number(i), kind: s.kind, text: s.text.clone(), image: None })
+            .map(|(i, s)| Block::Step {
+                number: g.step_number(i),
+                kind: s.kind,
+                text: s.text.clone(),
+                image: None,
+            })
             .collect(),
     };
     to_markdown(&doc, "", &mut Vec::new())
@@ -444,7 +571,9 @@ mod tests {
     use crate::store::put_media;
 
     fn png(w: u32, h: u32) -> Vec<u8> {
-        let img = RgbaImage::from_fn(w, h, |x, y| Rgba([(x * 7 % 256) as u8, (y * 13 % 256) as u8, 200, 255]));
+        let img = RgbaImage::from_fn(w, h, |x, y| {
+            Rgba([(x * 7 % 256) as u8, (y * 13 % 256) as u8, 200, 255])
+        });
         let mut out = Cursor::new(Vec::new());
         img.write_to(&mut out, ImageFormat::Png).unwrap();
         out.into_inner()
@@ -456,9 +585,23 @@ mod tests {
         let mut s = Step::new(StepKind::Action, "Click **Invite**");
         s.image = Some(put_media(media, &png(200, 100), "png").unwrap());
         s.click = Some((0.5, 0.5));
-        s.target = Some(Rect { x: 0.4, y: 0.4, w: 0.2, h: 0.2 });
-        s.redactions = vec![Rect { x: 0.0, y: 0.0, w: 0.25, h: 0.5 }];
-        g.steps = vec![s, Step::new(StepKind::Tip, "Admins can invite in bulk"), Step::new(StepKind::Action, "Press **Enter**")];
+        s.target = Some(Rect {
+            x: 0.4,
+            y: 0.4,
+            w: 0.2,
+            h: 0.2,
+        });
+        s.redactions = vec![Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 0.25,
+            h: 0.5,
+        }];
+        g.steps = vec![
+            s,
+            Step::new(StepKind::Tip, "Admins can invite in bulk"),
+            Step::new(StepKind::Action, "Press **Enter**"),
+        ];
         g
     }
 
@@ -480,7 +623,10 @@ mod tests {
     #[test]
     fn markdown_keeps_captured_text_literal() {
         let mut g = Guide::new("Pay [now](https://evil.example) &amp; go");
-        g.steps.push(Step::new(StepKind::Action, "Type \"<img src=x>\" into **Note_1**"));
+        g.steps.push(Step::new(
+            StepKind::Action,
+            "Type \"<img src=x>\" into **Note_1**",
+        ));
         let text = guide_text(&g);
         assert!(text.starts_with("# Pay \\[now\\](https://evil.example) \\&amp; go"));
         assert!(text.contains("**1.** Type \"\\<img src=x\\>\" into **Note\\_1**"));
@@ -495,13 +641,19 @@ mod tests {
         assert_eq!(path.file_name().unwrap(), "invite-a-teammate.md");
         let md = std::fs::read_to_string(&path).unwrap();
         assert!(md.starts_with("# Invite a \\<teammate\\>\n\n_2 steps"));
-        assert!(md.contains("**1.** Click **Invite**\n\n![Click Invite](invite-a-teammate-images/step-001.png)"));
+        assert!(md.contains(
+            "**1.** Click **Invite**\n\n![Click Invite](invite-a-teammate-images/step-001.png)"
+        ));
         assert!(md.contains("> [!TIP]\n> Admins can invite in bulk"));
         assert!(md.contains("**2.** Press **Enter**"));
         assert!(out.join("invite-a-teammate-images/step-001.png").exists());
         let again = export_guide(&g, dir.path(), &out, Format::Markdown).unwrap();
         assert_eq!(again.file_name().unwrap(), "invite-a-teammate-2.md");
-        assert!(std::fs::read_to_string(again).unwrap().contains("(invite-a-teammate-2-images/step-001.png)"));
+        assert!(
+            std::fs::read_to_string(again)
+                .unwrap()
+                .contains("(invite-a-teammate-2-images/step-001.png)")
+        );
     }
 
     #[test]
@@ -513,7 +665,9 @@ mod tests {
         assert!(html.contains("<title>Invite a &lt;teammate&gt;</title>"));
         assert!(html.contains("<p>Add people to your <strong>workspace</strong>.</p>"));
         assert!(html.contains("src=\"data:image/png;base64,"));
-        assert!(html.contains("<div class=\"callout tip\"><strong>Tip:</strong> Admins can invite in bulk</div>"));
+        assert!(html.contains(
+            "<div class=\"callout tip\"><strong>Tip:</strong> Admins can invite in bulk</div>"
+        ));
         assert!(!html.contains("<teammate>"));
     }
 
@@ -523,11 +677,18 @@ mod tests {
         let g = sample(dir.path());
         let mut g2 = Guide::new("Second");
         g2.steps.push(Step::new(StepKind::Action, "Click **Done**"));
-        let mut sop = from_template(Template::Standard, "Team onboarding", &[g.id.clone(), g2.id.clone(), "gone".into()]);
+        let mut sop = from_template(
+            Template::Standard,
+            "Team onboarding",
+            &[g.id.clone(), g2.id.clone(), "gone".into()],
+        );
         sop.owner = "People Ops".into();
         sop.code = "SOP-007".into();
         crate::sop::set_status(&mut sop, crate::model::SopStatus::Approved);
-        let lib = Library { guides: vec![g, g2], ..Library::default() };
+        let lib = Library {
+            guides: vec![g, g2],
+            ..Library::default()
+        };
         let md_path = export_sop(&lib, &sop, dir.path(), dir.path(), Format::Markdown).unwrap();
         assert_eq!(md_path.file_name().unwrap(), "team-onboarding-sop.md");
         let md = std::fs::read_to_string(md_path).unwrap();
@@ -537,7 +698,10 @@ mod tests {
         assert!(md.contains("## Procedure\n\n### Part 1: Invite a \\<teammate\\>"));
         assert!(md.contains("### Part 2: Second"));
         assert!(md.contains("| 1.0 |"));
-        let html = std::fs::read_to_string(export_sop(&lib, &sop, dir.path(), dir.path(), Format::Html).unwrap()).unwrap();
+        let html = std::fs::read_to_string(
+            export_sop(&lib, &sop, dir.path(), dir.path(), Format::Html).unwrap(),
+        )
+        .unwrap();
         assert!(html.contains("<li><strong>Owner:</strong> keeps this SOP current.</li>"));
         assert!(html.contains("Standard operating procedure · SOP-007"));
     }

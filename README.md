@@ -77,6 +77,10 @@ Set `OPENSCRIBE_DATA` to use another library folder.
 cargo test --workspace
 ```
 
+Rust is formatted with rustfmt and the extension, site and e2e code with Prettier. `npm install`
+at the repo root installs a pre-commit hook that formats staged files; `npm run format` formats
+everything and `npm run format:check` checks it.
+
 The end-to-end test drives Chromium through the real extension against a running app:
 
 ```sh

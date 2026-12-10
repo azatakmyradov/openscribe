@@ -1,0 +1,11 @@
+pre-commit:
+  parallel: true
+  commands:
+    rustfmt:
+      glob: '*.rs'
+      run: for f in {staged_files}; do out=$(rustfmt --edition 2024 < "$f") || exit 1; printf '%s\n' "$out" > "$f"; done
+      stage_fixed: true
+    prettier:
+      glob: '*.{js,mjs,css,html,json,jsonc}'
+      run: npx prettier --write --ignore-unknown {staged_files}
+      stage_fixed: true

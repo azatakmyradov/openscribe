@@ -1,0 +1,13 @@
+{
+  "name": "openscribe",
+  "private": true,
+  "scripts": {
+    "prepare": "lefthook install",
+    "format": "cargo fmt --all && prettier --write .",
+    "format:check": "cargo fmt --all --check && prettier --check ."
+  },
+  "devDependencies": {
+    "lefthook": "2.2.4",
+    "prettier": "3.10.1"
+  }
+}

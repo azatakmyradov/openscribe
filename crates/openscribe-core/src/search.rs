@@ -6,10 +6,12 @@ fn words(q: &str) -> Vec<String> {
 
 fn score(title: &str, body: &str, words: &[String]) -> Option<u32> {
     let (title, body) = (title.to_lowercase(), body.to_lowercase());
-    words.iter().try_fold(0, |acc, w| match (title.contains(w.as_str()), body.contains(w.as_str())) {
-        (true, _) => Some(acc + 3),
-        (false, true) => Some(acc + 1),
-        (false, false) => None,
+    words.iter().try_fold(0, |acc, w| {
+        match (title.contains(w.as_str()), body.contains(w.as_str())) {
+            (true, _) => Some(acc + 3),
+            (false, true) => Some(acc + 1),
+            (false, false) => None,
+        }
     })
 }
 
@@ -45,7 +47,13 @@ pub fn guides<'a>(guides: &'a [Guide], query: &str) -> Vec<&'a Guide> {
 
 pub fn sops<'a>(sops: &'a [Sop], query: &str) -> Vec<&'a Sop> {
     rank(sops, query, |s| {
-        let mut body = format!("{} {} {} {}", s.code, s.owner, s.department, s.status.label());
+        let mut body = format!(
+            "{} {} {} {}",
+            s.code,
+            s.owner,
+            s.department,
+            s.status.label()
+        );
         for sec in &s.sections {
             body.push('\n');
             body.push_str(&sec.title);
@@ -66,11 +74,17 @@ mod tests {
     #[test]
     fn ranks_title_hits_first() {
         let mut a = Guide::new("Export invoices");
-        a.steps.push(Step::new(StepKind::Action, "Click **Billing**"));
+        a.steps
+            .push(Step::new(StepKind::Action, "Click **Billing**"));
         let mut b = Guide::new("Billing settings");
         b.steps.push(Step::new(StepKind::Action, "Click **Save**"));
         let all = vec![a, b];
-        let titles = |q| guides(&all, q).iter().map(|g| g.title.as_str()).collect::<Vec<_>>();
+        let titles = |q| {
+            guides(&all, q)
+                .iter()
+                .map(|g| g.title.as_str())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(titles("billing"), ["Billing settings", "Export invoices"]);
         assert_eq!(titles("BILLING save"), ["Billing settings"]);
         assert_eq!(titles("  "), ["Export invoices", "Billing settings"]);

@@ -6,25 +6,33 @@ use std::sync::mpsc::{self, Sender};
 use std::thread::JoinHandle;
 
 use windows::Win32::Foundation::{CloseHandle, HINSTANCE, LPARAM, LRESULT, POINT, WPARAM};
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
-    GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomation2, IUIAutomationElement, IUIAutomationTextPattern, IUIAutomationTogglePattern, IUIAutomationTreeWalker,
-    IUIAutomationValuePattern, ToggleState_Off, ToggleState_On, UIA_ButtonControlTypeId, UIA_CONTROLTYPE_ID,
+    CUIAutomation, IUIAutomation, IUIAutomation2, IUIAutomationElement, IUIAutomationTextPattern,
+    IUIAutomationTogglePattern, IUIAutomationTreeWalker, IUIAutomationValuePattern,
+    ToggleState_Off, ToggleState_On, UIA_ButtonControlTypeId, UIA_CONTROLTYPE_ID,
     UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId, UIA_DataItemControlTypeId,
     UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_HyperlinkControlTypeId,
-    UIA_ListItemControlTypeId, UIA_MenuItemControlTypeId,
-    UIA_RadioButtonControlTypeId, UIA_SplitButtonControlTypeId, UIA_TabItemControlTypeId,
-    UIA_TextPatternId, UIA_TogglePatternId, UIA_TreeItemControlTypeId, UIA_ValuePatternId,
+    UIA_ListItemControlTypeId, UIA_MenuItemControlTypeId, UIA_RadioButtonControlTypeId,
+    UIA_SplitButtonControlTypeId, UIA_TabItemControlTypeId, UIA_TextPatternId, UIA_TogglePatternId,
+    UIA_TreeItemControlTypeId, UIA_ValuePatternId,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_F1, VK_F24, VK_MENU, VK_RETURN, VK_RMENU, VK_SHIFT, VK_TAB};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_CONTROL, VK_F1, VK_F24, VK_MENU, VK_RETURN, VK_RMENU, VK_SHIFT, VK_TAB,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GA_ROOT, GetAncestor, GetMessageW, GetWindowThreadProcessId, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE,
-    PeekMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN,
-    WM_KEYUP, WM_LBUTTONDOWN, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WindowFromPoint,
+    CallNextHookEx, GA_ROOT, GetAncestor, GetMessageW, GetWindowThreadProcessId, HHOOK,
+    KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE,
+    PeekMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL,
+    WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WindowFromPoint,
 };
 use windows::core::{Interface, PWSTR};
 
@@ -51,12 +59,20 @@ pub struct Backend {
 impl Backend {
     pub fn new() -> Result<Backend, String> {
         let owns_com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-        let created = unsafe { CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
-            .and_then(|automation| unsafe { automation.ControlViewWalker() }.map(|walker| (automation, walker)));
+        let created = unsafe {
+            CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+        }
+        .and_then(|automation| {
+            unsafe { automation.ControlViewWalker() }.map(|walker| (automation, walker))
+        });
         match created {
             Ok((automation, walker)) => {
                 bound_timeouts(&automation);
-                Ok(Backend { automation: ManuallyDrop::new(automation), walker: ManuallyDrop::new(walker), owns_com })
+                Ok(Backend {
+                    automation: ManuallyDrop::new(automation),
+                    walker: ManuallyDrop::new(walker),
+                    owns_com,
+                })
             }
             Err(e) => {
                 if owns_com {
@@ -69,13 +85,16 @@ impl Backend {
 
     fn resolve(&self, hit: IUIAutomationElement) -> Option<(Element, IUIAutomationElement)> {
         let element = describe(&hit)?;
-        let needs_parent = element.role == Role::Other || (element.name.is_empty() && !element.role.is_text());
+        let needs_parent =
+            element.role == Role::Other || (element.name.is_empty() && !element.role.is_text());
         if !needs_parent {
             return Some((element, hit));
         }
         let mut current = hit.clone();
         for _ in 0..MAX_PARENT_STEPS {
-            let Ok(parent) = (unsafe { self.walker.GetParentElement(&current) }) else { break };
+            let Ok(parent) = (unsafe { self.walker.GetParentElement(&current) }) else {
+                break;
+            };
             if let Some(found) = describe(&parent)
                 && found.role != Role::Other
                 && (element.role == Role::Other || !found.name.is_empty())
@@ -96,7 +115,10 @@ fn bound_timeouts(automation: &IUIAutomation) {
 }
 
 fn point(x: f64, y: f64) -> POINT {
-    POINT { x: x.round() as i32, y: y.round() as i32 }
+    POINT {
+        x: x.round() as i32,
+        y: y.round() as i32,
+    }
 }
 
 impl Drop for Backend {
@@ -161,7 +183,12 @@ fn role_for(kind: UIA_CONTROLTYPE_ID, editable_document: bool) -> Role {
         k if k == UIA_RadioButtonControlTypeId => Role::Radio,
         k if k == UIA_TabItemControlTypeId => Role::Tab,
         k if k == UIA_MenuItemControlTypeId => Role::MenuItem,
-        k if k == UIA_ListItemControlTypeId || k == UIA_TreeItemControlTypeId || k == UIA_DataItemControlTypeId => Role::ListItem,
+        k if k == UIA_ListItemControlTypeId
+            || k == UIA_TreeItemControlTypeId
+            || k == UIA_DataItemControlTypeId =>
+        {
+            Role::ListItem
+        }
         k if k == UIA_ComboBoxControlTypeId => Role::ComboBox,
         k if k == UIA_EditControlTypeId => Role::TextField,
         k if k == UIA_DocumentControlTypeId && editable_document => Role::TextArea,
@@ -170,7 +197,8 @@ fn role_for(kind: UIA_CONTROLTYPE_ID, editable_document: bool) -> Role {
 }
 
 fn trimmed(text: windows::core::Result<windows::core::BSTR>) -> String {
-    text.map(|t| t.to_string().trim().to_string()).unwrap_or_default()
+    text.map(|t| t.to_string().trim().to_string())
+        .unwrap_or_default()
 }
 
 fn value_pattern(element: &IUIAutomationElement) -> Option<IUIAutomationValuePattern> {
@@ -184,30 +212,69 @@ fn is_writable(pattern: &IUIAutomationValuePattern) -> bool {
 fn describe(element: &IUIAutomationElement) -> Option<Element> {
     let pid = unsafe { element.CurrentProcessId() }.ok()?;
     let kind = control_type(element)?;
-    let values = if kind == UIA_EditControlTypeId || kind == UIA_DocumentControlTypeId { value_pattern(element) } else { None };
-    let editable_document = kind == UIA_DocumentControlTypeId && values.as_ref().is_some_and(is_writable);
+    let values = if kind == UIA_EditControlTypeId || kind == UIA_DocumentControlTypeId {
+        value_pattern(element)
+    } else {
+        None
+    };
+    let editable_document =
+        kind == UIA_DocumentControlTypeId && values.as_ref().is_some_and(is_writable);
     let role = role_for(kind, editable_document);
     let mut name = trimmed(unsafe { element.CurrentName() });
     if name.is_empty() {
         name = trimmed(unsafe { element.CurrentHelpText() });
     }
-    let sensitive = unsafe { element.CurrentIsPassword() }.map(|b| b.as_bool()).unwrap_or(false);
-    let value = if role.is_text() && !sensitive { text_value(element, values.as_ref()) } else { None };
-    let checked = if role.is_text() { None } else { toggle_state(element) };
-    let bounds = unsafe { element.CurrentBoundingRectangle() }.ok().and_then(|r| {
-        let (w, h) = (f64::from(r.right - r.left), f64::from(r.bottom - r.top));
-        (w > 0.0 && h > 0.0).then(|| Bounds { x: f64::from(r.left), y: f64::from(r.top), w, h })
-    });
-    Some(Element { role, name, value, sensitive, checked, bounds, pid: pid as u32 })
+    let sensitive = unsafe { element.CurrentIsPassword() }
+        .map(|b| b.as_bool())
+        .unwrap_or(false);
+    let value = if role.is_text() && !sensitive {
+        text_value(element, values.as_ref())
+    } else {
+        None
+    };
+    let checked = if role.is_text() {
+        None
+    } else {
+        toggle_state(element)
+    };
+    let bounds = unsafe { element.CurrentBoundingRectangle() }
+        .ok()
+        .and_then(|r| {
+            let (w, h) = (f64::from(r.right - r.left), f64::from(r.bottom - r.top));
+            (w > 0.0 && h > 0.0).then(|| Bounds {
+                x: f64::from(r.left),
+                y: f64::from(r.top),
+                w,
+                h,
+            })
+        });
+    Some(Element {
+        role,
+        name,
+        value,
+        sensitive,
+        checked,
+        bounds,
+        pid: pid as u32,
+    })
 }
 
-fn text_value(element: &IUIAutomationElement, values: Option<&IUIAutomationValuePattern>) -> Option<String> {
+fn text_value(
+    element: &IUIAutomationElement,
+    values: Option<&IUIAutomationValuePattern>,
+) -> Option<String> {
     if let Some(pattern) = values {
-        return unsafe { pattern.CurrentValue() }.ok().map(|value| capped(value.to_string()));
+        return unsafe { pattern.CurrentValue() }
+            .ok()
+            .map(|value| capped(value.to_string()));
     }
-    let pattern = unsafe { element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) }.ok()?;
+    let pattern =
+        unsafe { element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) }
+            .ok()?;
     let range = unsafe { pattern.DocumentRange() }.ok()?;
-    unsafe { range.GetText(MAX_TEXT as i32) }.ok().map(|text| capped(text.to_string()))
+    unsafe { range.GetText(MAX_TEXT as i32) }
+        .ok()
+        .map(|text| capped(text.to_string()))
 }
 
 fn capped(mut text: String) -> String {
@@ -218,7 +285,9 @@ fn capped(mut text: String) -> String {
 }
 
 fn toggle_state(element: &IUIAutomationElement) -> Option<bool> {
-    let pattern = unsafe { element.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) }.ok()?;
+    let pattern =
+        unsafe { element.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) }
+            .ok()?;
     match unsafe { pattern.CurrentToggleState() }.ok()? {
         s if s == ToggleState_On => Some(true),
         s if s == ToggleState_Off => Some(false),
@@ -230,7 +299,14 @@ fn process_name(pid: u32) -> Option<String> {
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
     let mut buffer = [0u16; 1024];
     let mut len = buffer.len() as u32;
-    let queried = unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut len) };
+    let queried = unsafe {
+        QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(buffer.as_mut_ptr()),
+            &mut len,
+        )
+    };
     let _ = unsafe { CloseHandle(process) };
     queried.ok()?;
     let path = String::from_utf16_lossy(&buffer[..len as usize]);
@@ -244,7 +320,15 @@ fn friendly_stem(stem: String) -> String {
         return stem;
     }
     let mut chars = stem.chars();
-    chars.next().map(|first| first.to_uppercase().chain(chars.flat_map(char::to_lowercase)).collect()).unwrap_or_default()
+    chars
+        .next()
+        .map(|first| {
+            first
+                .to_uppercase()
+                .chain(chars.flat_map(char::to_lowercase))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 static SINK: Mutex<Option<Sender<Raw>>> = Mutex::new(None);
@@ -262,7 +346,11 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
     if code >= 0 && wparam.0 as u32 == WM_LBUTTONDOWN {
         let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
         if info.flags & LLMHF_INJECTED == 0 {
-            emit(Raw::Down { x: f64::from(info.pt.x), y: f64::from(info.pt.y), at: std::time::Instant::now() });
+            emit(Raw::Down {
+                x: f64::from(info.pt.x),
+                y: f64::from(info.pt.y),
+                at: std::time::Instant::now(),
+            });
         }
     }
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
@@ -281,7 +369,12 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                     }
                 }
                 WM_KEYUP | WM_SYSKEYUP => {
-                    let _ = HELD_KEY.compare_exchange(info.vkCode, 0, Ordering::Relaxed, Ordering::Relaxed);
+                    let _ = HELD_KEY.compare_exchange(
+                        info.vkCode,
+                        0,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    );
                 }
                 _ => {}
             }
@@ -296,7 +389,13 @@ fn is_down(vk: u16) -> bool {
 }
 
 fn key_for(vk: u32) -> Option<Key> {
-    combo(vk, is_down(VK_CONTROL.0), is_down(VK_MENU.0), is_down(VK_SHIFT.0), is_down(VK_RMENU.0))
+    combo(
+        vk,
+        is_down(VK_CONTROL.0),
+        is_down(VK_MENU.0),
+        is_down(VK_SHIFT.0),
+        is_down(VK_RMENU.0),
+    )
 }
 
 fn combo(vk: u32, ctrl: bool, alt: bool, shift: bool, altgr: bool) -> Option<Key> {
@@ -327,7 +426,9 @@ fn combo(vk: u32, ctrl: bool, alt: bool, shift: bool, altgr: bool) -> Option<Key
 fn key_label(vk: u32) -> Option<String> {
     match vk {
         0x30..=0x39 | 0x41..=0x5A => char::from_u32(vk).map(String::from),
-        v if (u32::from(VK_F1.0)..=u32::from(VK_F24.0)).contains(&v) => Some(format!("F{}", v - u32::from(VK_F1.0) + 1)),
+        v if (u32::from(VK_F1.0)..=u32::from(VK_F24.0)).contains(&v) => {
+            Some(format!("F{}", v - u32::from(VK_F1.0) + 1))
+        }
         _ => None,
     }
 }
@@ -340,7 +441,9 @@ pub struct Hook {
 impl Hook {
     pub fn start(tx: Sender<Raw>) -> Result<Hook, String> {
         {
-            let mut sink = SINK.lock().map_err(|_| "Desktop capture is unavailable.".to_string())?;
+            let mut sink = SINK
+                .lock()
+                .map_err(|_| "Desktop capture is unavailable.".to_string())?;
             if sink.is_some() {
                 return Err("Desktop capture is already running.".into());
             }
@@ -348,7 +451,9 @@ impl Hook {
         }
         HELD_KEY.store(0, Ordering::Relaxed);
         let (ready_tx, ready_rx) = mpsc::channel::<Result<u32, String>>();
-        let spawned = std::thread::Builder::new().name("openscribe-input-hook".into()).spawn(move || run_hooks(ready_tx));
+        let spawned = std::thread::Builder::new()
+            .name("openscribe-input-hook".into())
+            .spawn(move || run_hooks(ready_tx));
         let thread = match spawned {
             Ok(thread) => thread,
             Err(e) => {
@@ -356,8 +461,14 @@ impl Hook {
                 return Err(e.to_string());
             }
         };
-        match ready_rx.recv().unwrap_or_else(|_| Err("The input hook stopped while starting.".into())) {
-            Ok(thread_id) => Ok(Hook { thread_id, thread: Some(thread) }),
+        match ready_rx
+            .recv()
+            .unwrap_or_else(|_| Err("The input hook stopped while starting.".into()))
+        {
+            Ok(thread_id) => Ok(Hook {
+                thread_id,
+                thread: Some(thread),
+            }),
             Err(e) => {
                 let _ = thread.join();
                 clear_sink();
@@ -386,16 +497,25 @@ fn clear_sink() {
 fn run_hooks(ready: Sender<Result<u32, String>>) {
     let mut msg = MSG::default();
     let _ = unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE) };
-    let module = unsafe { GetModuleHandleW(None) }.ok().map(|m| HINSTANCE(m.0));
+    let module = unsafe { GetModuleHandleW(None) }
+        .ok()
+        .map(|m| HINSTANCE(m.0));
     let mouse = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0) };
     let keyboard = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), module, 0) };
     let (mouse, keyboard) = match (mouse, keyboard) {
         (Ok(mouse), Ok(keyboard)) => (mouse, keyboard),
         (mouse, keyboard) => {
-            let error = mouse.as_ref().err().or(keyboard.as_ref().err()).map(ToString::to_string).unwrap_or_default();
+            let error = mouse
+                .as_ref()
+                .err()
+                .or(keyboard.as_ref().err())
+                .map(ToString::to_string)
+                .unwrap_or_default();
             unhook(mouse.ok());
             unhook(keyboard.ok());
-            let _ = ready.send(Err(format!("Could not install the Windows input hooks: {error}")));
+            let _ = ready.send(Err(format!(
+                "Could not install the Windows input hooks: {error}"
+            )));
             return;
         }
     };
@@ -432,15 +552,27 @@ mod tests {
 
     #[test]
     fn enter_and_tab_need_no_modifier() {
-        assert_eq!(combo(u32::from(VK_RETURN.0), false, false, false, false), Some(Key::Enter));
-        assert_eq!(combo(u32::from(VK_TAB.0), false, false, false, false), Some(Key::Tab));
+        assert_eq!(
+            combo(u32::from(VK_RETURN.0), false, false, false, false),
+            Some(Key::Enter)
+        );
+        assert_eq!(
+            combo(u32::from(VK_TAB.0), false, false, false, false),
+            Some(Key::Tab)
+        );
     }
 
     #[test]
     fn ctrl_combos_are_labelled() {
         assert_eq!(ctrl(letter('S')), named("Ctrl+S"));
-        assert_eq!(combo(letter('S'), true, false, true, false), named("Ctrl+Shift+S"));
-        assert_eq!(combo(u32::from(VK_F5.0), true, true, false, false), named("Ctrl+Alt+F5"));
+        assert_eq!(
+            combo(letter('S'), true, false, true, false),
+            named("Ctrl+Shift+S")
+        );
+        assert_eq!(
+            combo(u32::from(VK_F5.0), true, true, false, false),
+            named("Ctrl+Alt+F5")
+        );
         assert_eq!(ctrl(letter('1')), named("Ctrl+1"));
     }
 
@@ -455,7 +587,10 @@ mod tests {
         for c in ['C', 'V', 'X', 'A', 'Z', 'Y'] {
             assert_eq!(ctrl(letter(c)), None, "Ctrl+{c}");
         }
-        assert_eq!(combo(letter('C'), true, true, false, false), named("Ctrl+Alt+C"));
+        assert_eq!(
+            combo(letter('C'), true, true, false, false),
+            named("Ctrl+Alt+C")
+        );
     }
 
     #[test]

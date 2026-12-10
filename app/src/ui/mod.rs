@@ -39,17 +39,31 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         let mut lead = page.lead(&ui);
         if !page.back && s.sidebar.is_open() {
             // The band pads 12 beside an open sidebar; the title still lands on the text rail.
-            lead.insert(0, el().key("pane-rail").w(common::RAIL - 16.0).a11y_hidden());
+            lead.insert(
+                0,
+                el().key("pane-rail").w(common::RAIL - 16.0).a11y_hidden(),
+            );
         }
         for e in lead {
             toolbar = toolbar.leading(e);
         }
-        toolbar = toolbar.trailing(row().key("pane-actions").gap(8.0).center_y().children(page.actions));
+        toolbar = toolbar.trailing(
+            row()
+                .key("pane-actions")
+                .gap(8.0)
+                .center_y()
+                .children(page.actions),
+        );
         page.body
     } else {
         page.with_header(&ui)
     };
-    let main = col().key(format!("screen-{}", s.screen.name())).w_full().h_full().min_h(0.0).child(main);
+    let main = col()
+        .key(format!("screen-{}", s.screen.name()))
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child(main);
     modals::view(&ui, &mut layer);
     if let Some(n) = common::notice(&ui) {
         layer.push(n);
@@ -57,7 +71,13 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let insets = cx.chrome_insets();
     let own_titlebar = cfg!(windows) && insets.height > 0.0;
     if own_titlebar {
-        toolbar = toolbar.trailing(row().child(el().key("caption-clear").w((insets.trailing - 4.0).max(0.0)).a11y_hidden()));
+        toolbar = toolbar.trailing(
+            row().child(
+                el().key("caption-clear")
+                    .w((insets.trailing - 4.0).max(0.0))
+                    .a11y_hidden(),
+            ),
+        );
     }
     let mut split = SplitView::new(main)
         .sidebar(&s.sidebar, |s: &mut App| &mut s.sidebar, sidebar::view(&ui))
@@ -65,7 +85,14 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .titlebar_inset(cx.titlebar_inset())
         .frame_inset(8.0)
         .sidebar_padding(10.0, 10.0)
-        .sidebar_toggle(SidebarToggle::new().size(ControlSize::Large).past_lights(16.0).edge(14.0).gap(4.0).in_header())
+        .sidebar_toggle(
+            SidebarToggle::new()
+                .size(ControlSize::Large)
+                .past_lights(16.0)
+                .edge(14.0)
+                .gap(4.0)
+                .in_header(),
+        )
         .pane_motion(PaneMotion::new().spring(Spring::new(0.3, 0.0)))
         .reduced_motion(cx.is_reduced_motion());
     if !own_titlebar {

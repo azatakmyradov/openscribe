@@ -12,7 +12,11 @@ const data = process.env.OPENSCRIBE_DATA;
 assert.ok(data, 'set OPENSCRIBE_DATA to the running app’s library folder');
 const db = () => new DatabaseSync(join(data, 'library.db'), { readOnly: true });
 const setting = (key) => db().prepare('SELECT value FROM settings WHERE key = ?').get(key)?.value;
-const guides = () => db().prepare('SELECT doc FROM guides ORDER BY updated DESC').all().map((r) => JSON.parse(r.doc));
+const guides = () =>
+  db()
+    .prepare('SELECT doc FROM guides ORDER BY updated DESC')
+    .all()
+    .map((r) => JSON.parse(r.doc));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const token = setting('token');
@@ -89,7 +93,10 @@ try {
   assert.ok(g, 'the recorded guide is in the library');
   const texts = g.steps.map((s) => s.text);
   console.log(`Guide “${g.title}” (recording: ${g.recording})`);
-  for (const s of g.steps) console.log(`  - ${s.text}${s.image ? '  [screenshot]' : ''}${s.click ? `  click@${s.click.map((v) => v.toFixed(2))}` : ''}`);
+  for (const s of g.steps)
+    console.log(
+      `  - ${s.text}${s.image ? '  [screenshot]' : ''}${s.click ? `  click@${s.click.map((v) => v.toFixed(2))}` : ''}`,
+    );
   assert.equal(g.recording, false);
   assert.deepEqual(texts, [
     `Go to **Acme Admin** (127.0.0.1:${site.address().port})`,
@@ -108,11 +115,24 @@ try {
   assert.ok(!JSON.stringify(g).includes('hunter2'), 'the password never reaches the app');
   const claimed = g.steps[6];
   const shots = g.steps.filter((s) => s !== claimed || s.image);
-  assert.ok(g.steps.every((s) => s === claimed || s.image), 'every step has a screenshot (an edit claimed by a click in another frame may have none)');
-  assert.deepEqual(g.steps.slice(0, 6).map((s) => s.redactions.length), [5, 5, 5, 5, 6, 6], 'card fields (by autocomplete or by label) in the page, frames and a shadow root, the opaque frame and (once filled) the password field are masked');
-  assert.ok(shots.every((s) => s.redactions.length >= 5), 'the frames stay masked after the form is submitted');
+  assert.ok(
+    g.steps.every((s) => s === claimed || s.image),
+    'every step has a screenshot (an edit claimed by a click in another frame may have none)',
+  );
+  assert.deepEqual(
+    g.steps.slice(0, 6).map((s) => s.redactions.length),
+    [5, 5, 5, 5, 6, 6],
+    'card fields (by autocomplete or by label) in the page, frames and a shadow root, the opaque frame and (once filled) the password field are masked',
+  );
+  assert.ok(
+    shots.every((s) => s.redactions.length >= 5),
+    'the frames stay masked after the form is submitted',
+  );
   assert.ok(!/4111|5555|3782|4242/.test(JSON.stringify(g)), 'card numbers never reach the app');
-  assert.ok(g.steps[7].image && !g.steps[7].click, 'a click inside a frame keeps its screenshot without a guessed position');
+  assert.ok(
+    g.steps[7].image && !g.steps[7].click,
+    'a click inside a frame keeps its screenshot without a guessed position',
+  );
   assert.ok(g.steps[9].image, 'a click that changes the address in place keeps its screenshot');
   assert.ok(g.steps[10].image, 'a click on a #hash link keeps its screenshot');
   const last = g.steps[5];
@@ -124,11 +144,17 @@ try {
       const canvas = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height });
       const ctx = canvas.getContext('2d');
       ctx.drawImage(img, 0, 0);
-      return boxes.map((b) => [...ctx.getImageData(Math.floor((b.x + b.w / 2) * img.width), Math.floor((b.y + b.h / 2) * img.height), 1, 1).data]);
+      return boxes.map((b) => [
+        ...ctx.getImageData(Math.floor((b.x + b.w / 2) * img.width), Math.floor((b.y + b.h / 2) * img.height), 1, 1)
+          .data,
+      ]);
     },
     { b64: readFileSync(join(data, 'media', last.image)).toString('base64'), boxes: last.redactions },
   );
-  assert.ok(pixels.every(([r, gr, b]) => r < 120 && gr < 120 && b < 130), `every mask is covered in the stored pixels: ${JSON.stringify(pixels)}`);
+  assert.ok(
+    pixels.every(([r, gr, b]) => r < 120 && gr < 120 && b < 130),
+    `every mask is covered in the stored pixels: ${JSON.stringify(pixels)}`,
+  );
   for (const s of shots) assert.ok(existsSync(join(data, 'media', s.image)), `${s.image} saved`);
   console.log(`media: ${g.steps.map((s) => s.image).join(' ')}`);
   console.log('e2e: ok');

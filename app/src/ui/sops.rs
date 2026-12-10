@@ -40,11 +40,27 @@ fn sop_row(ui: &Ui, sop: &Sop) -> El {
                 .shrink()
                 .min_w(0.0)
                 .gap(3.0)
-                .child(text(sop.title.clone()).font(ui.k.ty.ui_medium).color(ui.k.c.text_base).truncate())
-                .child(text(sub.join(" · ")).font(ui.description()).color(ui.k.c.text_muted).truncate()),
+                .child(
+                    text(sop.title.clone())
+                        .font(ui.k.ty.ui_medium)
+                        .color(ui.k.c.text_base)
+                        .truncate(),
+                )
+                .child(
+                    text(sub.join(" · "))
+                        .font(ui.description())
+                        .color(ui.k.c.text_muted)
+                        .truncate(),
+                ),
         )
         .child(common::status_tag(ui, sop.status))
-        .child(text(ago(sop.updated, ui.s.wall)).font(ui.description()).color(ui.k.c.text_faint).w(64.0).align(rune::Align::End))
+        .child(
+            text(ago(sop.updated, ui.s.wall))
+                .font(ui.description())
+                .color(ui.k.c.text_faint)
+                .w(64.0)
+                .align(rune::Align::End),
+        )
 }
 
 pub fn view(ui: &Ui, _layer: &mut Vec<El>) -> common::Page {
@@ -57,7 +73,15 @@ pub fn view(ui: &Ui, _layer: &mut Vec<El>) -> common::Page {
             &theme::SOP,
             "No SOPs yet",
             "Bundle guides into a procedure with an owner and approvals",
-            Some(common::primary(ui, "New SOP", Some(&rune_kit::glyphs::PLUS), |s: &mut App| s.open_new_sop(Vec::new())).key("sops-first")),
+            Some(
+                common::primary(
+                    ui,
+                    "New SOP",
+                    Some(&rune_kit::glyphs::PLUS),
+                    |s: &mut App| s.open_new_sop(Vec::new()),
+                )
+                .key("sops-first"),
+            ),
         );
         return pane(ui, "sops", "SOPs", false, Vec::new(), body);
     }
@@ -69,11 +93,26 @@ pub fn view(ui: &Ui, _layer: &mut Vec<El>) -> common::Page {
         .on_edit(|s: &mut App| &mut s.sop_search)
         .build(ui.k)
         .key("sop-search");
-    let new = common::secondary(ui, "New SOP", Some(&rune_kit::glyphs::PLUS), |s: &mut App| s.open_new_sop(Vec::new())).key("sops-new");
+    let new = common::secondary(
+        ui,
+        "New SOP",
+        Some(&rune_kit::glyphs::PLUS),
+        |s: &mut App| s.open_new_sop(Vec::new()),
+    )
+    .key("sops-new");
     let body = if hits.is_empty() {
-        common::empty(ui, &rune_kit::glyphs::SEARCH, "Nothing matches", &format!("No SOP mentions “{query}”"), None)
+        common::empty(
+            ui,
+            &rune_kit::glyphs::SEARCH,
+            "Nothing matches",
+            &format!("No SOP mentions “{query}”"),
+            None,
+        )
     } else {
-        hits.iter().fold(col().key("sop-list").w_full().gap(2.0), |c, sop| c.child(sop_row(ui, sop)))
+        hits.iter()
+            .fold(col().key("sop-list").w_full().gap(2.0), |c, sop| {
+                c.child(sop_row(ui, sop))
+            })
     };
     pane(ui, "sops", "SOPs", false, vec![search_box, new], body)
 }

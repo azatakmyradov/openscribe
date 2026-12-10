@@ -9,16 +9,19 @@ use std::thread::JoinHandle;
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSRunningApplication;
 use objc2_application_services::{
-    AXError, AXIsProcessTrusted, AXIsProcessTrustedWithOptions, AXUIElement, AXValue, AXValueType, kAXTrustedCheckOptionPrompt,
+    AXError, AXIsProcessTrusted, AXIsProcessTrustedWithOptions, AXUIElement, AXValue, AXValueType,
+    kAXTrustedCheckOptionPrompt,
 };
 use objc2_core_foundation::{
-    CFBoolean, CFDictionary, CFMachPort, CFNumber, CFRetained, CFRunLoop, CFString, CFType, CGPoint, CGRect, CGSize,
-    kCFRunLoopCommonModes, kCFRunLoopDefaultMode,
+    CFBoolean, CFDictionary, CFMachPort, CFNumber, CFRetained, CFRunLoop, CFString, CFType,
+    CGPoint, CGRect, CGSize, kCFRunLoopCommonModes, kCFRunLoopDefaultMode,
 };
 use objc2_core_graphics::{
-    CGEvent, CGEventField, CGEventFlags, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy, CGEventType,
-    CGPreflightScreenCaptureAccess, CGRectMakeWithDictionaryRepresentation, CGRequestScreenCaptureAccess, CGWindowListCopyWindowInfo,
-    CGWindowListOption, kCGNullWindowID, kCGWindowBounds, kCGWindowLayer, kCGWindowOwnerPID,
+    CGEvent, CGEventField, CGEventFlags, CGEventTapLocation, CGEventTapOptions,
+    CGEventTapPlacement, CGEventTapProxy, CGEventType, CGPreflightScreenCaptureAccess,
+    CGRectMakeWithDictionaryRepresentation, CGRequestScreenCaptureAccess,
+    CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID, kCGWindowBounds,
+    kCGWindowLayer, kCGWindowOwnerPID,
 };
 
 use crate::{Bounds, Element, Key, Permission, Raw, Role, Shot};
@@ -27,8 +30,7 @@ const MESSAGING_TIMEOUT_SECONDS: f32 = 0.25;
 const MAX_PARENT_STEPS: usize = 3;
 const MAX_TEXT: usize = 4096;
 const PASSTHROUGH_ROLES: [&str; 4] = ["AXStaticText", "AXImage", "AXGroup", "AXUnknown"];
-const TAP_FAILED: &str =
-    "OpenScribe needs Accessibility access to record clicks. Allow it in System Settings → Privacy & Security → Accessibility.";
+const TAP_FAILED: &str = "OpenScribe needs Accessibility access to record clicks. Allow it in System Settings → Privacy & Security → Accessibility.";
 
 pub fn granted(p: Permission) -> bool {
     match p {
@@ -41,7 +43,10 @@ pub fn request(p: Permission) {
     match p {
         Permission::Accessibility => {
             let prompt: &CFString = unsafe { kAXTrustedCheckOptionPrompt };
-            let options = CFDictionary::<CFString, CFBoolean>::from_slices(&[prompt], &[CFBoolean::new(true)]);
+            let options = CFDictionary::<CFString, CFBoolean>::from_slices(
+                &[prompt],
+                &[CFBoolean::new(true)],
+            );
             unsafe { AXIsProcessTrustedWithOptions(Some(options.as_ref())) };
         }
         Permission::ScreenRecording => {
@@ -55,7 +60,11 @@ pub fn open_settings(p: Permission) {
         Permission::Accessibility => "Privacy_Accessibility",
         Permission::ScreenRecording => "Privacy_ScreenCapture",
     };
-    let _ = std::process::Command::new("open").arg(format!("x-apple.systempreferences:com.apple.preference.security?{pane}")).spawn();
+    let _ = std::process::Command::new("open")
+        .arg(format!(
+            "x-apple.systempreferences:com.apple.preference.security?{pane}"
+        ))
+        .spawn();
 }
 
 pub struct Backend {
@@ -75,7 +84,10 @@ impl crate::Backend for Backend {
 
     fn element_at(&self, x: f64, y: f64) -> Option<(Element, CFRetained<AXUIElement>)> {
         let mut out: *const AXUIElement = ptr::null();
-        let error = unsafe { self.system.copy_element_at_position(x as f32, y as f32, NonNull::from(&mut out)) };
+        let error = unsafe {
+            self.system
+                .copy_element_at_position(x as f32, y as f32, NonNull::from(&mut out))
+        };
         if error != AXError::Success {
             return None;
         }
@@ -84,7 +96,9 @@ impl crate::Backend for Backend {
     }
 
     fn focused(&self) -> Option<(Element, CFRetained<AXUIElement>)> {
-        let element = attribute(&self.system, "AXFocusedUIElement")?.downcast::<AXUIElement>().ok()?;
+        let element = attribute(&self.system, "AXFocusedUIElement")?
+            .downcast::<AXUIElement>()
+            .ok()?;
         Some((describe(&element)?, element))
     }
 
@@ -106,21 +120,33 @@ impl crate::Backend for Backend {
     }
 
     fn owner_at(&self, x: f64, y: f64) -> Option<u32> {
-        let options = CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
+        let options =
+            CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
         let windows = CGWindowListCopyWindowInfo(options, kCGNullWindowID)?;
         let windows = unsafe { windows.cast_unchecked::<CFDictionary<CFString, CFType>>() };
-        windows.iter().filter(|window| number(window, unsafe { kCGWindowLayer }) == Some(0)).find_map(|window| {
-            let bounds = window.get(unsafe { kCGWindowBounds })?.downcast::<CFDictionary>().ok()?;
-            let mut rect = CGRect::default();
-            if !unsafe { CGRectMakeWithDictionaryRepresentation(Some(&bounds), &mut rect) } {
-                return None;
-            }
-            let inside = x >= rect.origin.x && x < rect.origin.x + rect.size.width && y >= rect.origin.y && y < rect.origin.y + rect.size.height;
-            if !inside {
-                return None;
-            }
-            number(&window, unsafe { kCGWindowOwnerPID }).and_then(|pid| u32::try_from(pid).ok()).filter(|pid| *pid != 0)
-        })
+        windows
+            .iter()
+            .filter(|window| number(window, unsafe { kCGWindowLayer }) == Some(0))
+            .find_map(|window| {
+                let bounds = window
+                    .get(unsafe { kCGWindowBounds })?
+                    .downcast::<CFDictionary>()
+                    .ok()?;
+                let mut rect = CGRect::default();
+                if !unsafe { CGRectMakeWithDictionaryRepresentation(Some(&bounds), &mut rect) } {
+                    return None;
+                }
+                let inside = x >= rect.origin.x
+                    && x < rect.origin.x + rect.size.width
+                    && y >= rect.origin.y
+                    && y < rect.origin.y + rect.size.height;
+                if !inside {
+                    return None;
+                }
+                number(&window, unsafe { kCGWindowOwnerPID })
+                    .and_then(|pid| u32::try_from(pid).ok())
+                    .filter(|pid| *pid != 0)
+            })
     }
 }
 
@@ -136,7 +162,11 @@ fn resolve(hit: CFRetained<AXUIElement>) -> Option<(Element, CFRetained<AXUIElem
     }
     let mut current = hit.clone();
     for _ in 0..MAX_PARENT_STEPS {
-        let Some(parent) = attribute(&current, "AXParent").and_then(|p| p.downcast::<AXUIElement>().ok()) else { break };
+        let Some(parent) =
+            attribute(&current, "AXParent").and_then(|p| p.downcast::<AXUIElement>().ok())
+        else {
+            break;
+        };
         if let Some(found) = describe(&parent)
             && found.role != Role::Other
         {
@@ -158,11 +188,16 @@ fn attribute(element: &AXUIElement, name: &str) -> Option<CFRetained<CFType>> {
 }
 
 fn string_attribute(element: &AXUIElement, name: &str) -> Option<String> {
-    attribute(element, name)?.downcast::<CFString>().ok().map(|s| s.to_string())
+    attribute(element, name)?
+        .downcast::<CFString>()
+        .ok()
+        .map(|s| s.to_string())
 }
 
 fn text_attribute(element: &AXUIElement, name: &str) -> Option<String> {
-    string_attribute(element, name).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    string_attribute(element, name)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 fn ax_value<T: Default>(element: &AXUIElement, name: &str, kind: AXValueType) -> Option<T> {
@@ -203,12 +238,20 @@ fn name_of(element: &AXUIElement, ax_role: &str) -> String {
     text_attribute(element, "AXTitle")
         .or_else(|| text_attribute(element, "AXDescription"))
         .or_else(|| {
-            let title = attribute(element, "AXTitleUIElement")?.downcast::<AXUIElement>().ok()?;
+            let title = attribute(element, "AXTitleUIElement")?
+                .downcast::<AXUIElement>()
+                .ok()?;
             text_attribute(&title, "AXTitle").or_else(|| text_attribute(&title, "AXValue"))
         })
         .or_else(|| text_attribute(element, "AXPlaceholderValue"))
         .or_else(|| text_attribute(element, "AXHelp"))
-        .or_else(|| if ax_role == "AXStaticText" { text_attribute(element, "AXValue") } else { None })
+        .or_else(|| {
+            if ax_role == "AXStaticText" {
+                text_attribute(element, "AXValue")
+            } else {
+                None
+            }
+        })
         .unwrap_or_default()
 }
 
@@ -221,23 +264,45 @@ fn describe(element: &AXUIElement) -> Option<Element> {
     let subrole = string_attribute(element, "AXSubrole").unwrap_or_default();
     let role = role_of(&ax_role, &subrole);
     let sensitive = is_secure(&subrole);
-    let value = if role.is_text() && !sensitive { Some(capped(string_attribute(element, "AXValue").unwrap_or_default())) } else { None };
+    let value = if role.is_text() && !sensitive {
+        Some(capped(
+            string_attribute(element, "AXValue").unwrap_or_default(),
+        ))
+    } else {
+        None
+    };
     let checked = if role == Role::CheckBox {
-        attribute(element, "AXValue").and_then(|v| v.downcast::<CFNumber>().ok()).and_then(|n| n.as_i64()).and_then(|n| match n {
-            0 => Some(false),
-            1 => Some(true),
-            _ => None,
-        })
+        attribute(element, "AXValue")
+            .and_then(|v| v.downcast::<CFNumber>().ok())
+            .and_then(|n| n.as_i64())
+            .and_then(|n| match n {
+                0 => Some(false),
+                1 => Some(true),
+                _ => None,
+            })
     } else {
         None
     };
     let origin = ax_value::<CGPoint>(element, "AXPosition", AXValueType::CGPoint);
     let size = ax_value::<CGSize>(element, "AXSize", AXValueType::CGSize);
     let bounds = match (origin, size) {
-        (Some(o), Some(s)) if s.width > 0.0 && s.height > 0.0 => Some(Bounds { x: o.x, y: o.y, w: s.width, h: s.height }),
+        (Some(o), Some(s)) if s.width > 0.0 && s.height > 0.0 => Some(Bounds {
+            x: o.x,
+            y: o.y,
+            w: s.width,
+            h: s.height,
+        }),
         _ => None,
     };
-    Some(Element { role, name: name_of(element, &ax_role), value, sensitive, checked, bounds, pid: pid as u32 })
+    Some(Element {
+        role,
+        name: name_of(element, &ax_role),
+        value,
+        sensitive,
+        checked,
+        bounds,
+        pid: pid as u32,
+    })
 }
 
 struct TapState {
@@ -259,9 +324,16 @@ unsafe extern "C-unwind" fn tap_callback(
         }
     } else if kind == CGEventType::LeftMouseDown {
         let at = CGEvent::location(Some(event_ref));
-        let _ = state.tx.send(Raw::Down { x: at.x, y: at.y, at: std::time::Instant::now() });
-    } else if kind == CGEventType::KeyDown && CGEvent::integer_value_field(Some(event_ref), CGEventField::KeyboardEventAutorepeat) == 0 {
-        let keycode = CGEvent::integer_value_field(Some(event_ref), CGEventField::KeyboardEventKeycode);
+        let _ = state.tx.send(Raw::Down {
+            x: at.x,
+            y: at.y,
+            at: std::time::Instant::now(),
+        });
+    } else if kind == CGEventType::KeyDown
+        && CGEvent::integer_value_field(Some(event_ref), CGEventField::KeyboardEventAutorepeat) == 0
+    {
+        let keycode =
+            CGEvent::integer_value_field(Some(event_ref), CGEventField::KeyboardEventKeycode);
         if let Some(key) = key_for(keycode, CGEvent::flags(Some(event_ref))) {
             let _ = state.tx.send(Raw::Key(key, std::time::Instant::now()));
         }
@@ -385,8 +457,15 @@ impl Hook {
             .name("openscribe-input-tap".into())
             .spawn(move || run_tap(tx, ready_tx, &thread_stopping))
             .map_err(|e| e.to_string())?;
-        match ready_rx.recv().unwrap_or_else(|_| Err("The input tap stopped while starting.".into())) {
-            Ok(run_loop) => Ok(Hook { run_loop, stopping, thread: Some(thread) }),
+        match ready_rx
+            .recv()
+            .unwrap_or_else(|_| Err("The input tap stopped while starting.".into()))
+        {
+            Ok(run_loop) => Ok(Hook {
+                run_loop,
+                stopping,
+                thread: Some(thread),
+            }),
             Err(e) => {
                 let _ = thread.join();
                 Err(e)
@@ -406,7 +485,10 @@ impl Drop for Hook {
 }
 
 fn run_tap(tx: Sender<Raw>, ready: Sender<Result<RunLoopHandle, String>>, stopping: &AtomicBool) {
-    let state = Box::new(TapState { tx, port: OnceCell::new() });
+    let state = Box::new(TapState {
+        tx,
+        port: OnceCell::new(),
+    });
     let mask = (1u64 << CGEventType::LeftMouseDown.0) | (1u64 << CGEventType::KeyDown.0);
     let port = unsafe {
         CGEvent::tap_create(
@@ -443,22 +525,36 @@ fn run_tap(tx: Sender<Raw>, ready: Sender<Result<RunLoopHandle, String>>, stoppi
 }
 
 pub fn notches() -> Vec<crate::Notch> {
-    let Some(mtm) = objc2::MainThreadMarker::new().filter(|_| objc2::available!(macos = 12.0)) else { return Vec::new() };
+    let Some(mtm) = objc2::MainThreadMarker::new().filter(|_| objc2::available!(macos = 12.0))
+    else {
+        return Vec::new();
+    };
     let screens = objc2_app_kit::NSScreen::screens(mtm);
     // AppKit counts up from the bottom of the first screen; the rest of OpenScribe counts down.
-    let Some(first) = screens.firstObject() else { return Vec::new() };
+    let Some(first) = screens.firstObject() else {
+        return Vec::new();
+    };
     let base = first.frame().origin.y + first.frame().size.height;
     screens
         .iter()
         .filter_map(|screen| {
             let top = screen.safeAreaInsets().top;
-            let (frame, left, right) = (screen.frame(), screen.auxiliaryTopLeftArea(), screen.auxiliaryTopRightArea());
+            let (frame, left, right) = (
+                screen.frame(),
+                screen.auxiliaryTopLeftArea(),
+                screen.auxiliaryTopRightArea(),
+            );
             if top <= 0.0 || left.size.width <= 0.0 || right.size.width <= 0.0 {
                 return None;
             }
             let start = left.origin.x + left.size.width;
             Some(crate::Notch {
-                screen: Bounds { x: frame.origin.x, y: base - (frame.origin.y + frame.size.height), w: frame.size.width, h: frame.size.height },
+                screen: Bounds {
+                    x: frame.origin.x,
+                    y: base - (frame.origin.y + frame.size.height),
+                    w: frame.size.width,
+                    h: frame.size.height,
+                },
                 left: start - frame.origin.x,
                 width: (right.origin.x - start).max(0.0),
                 height: top,
@@ -491,9 +587,18 @@ mod tests {
     fn command_combos_are_labelled() {
         assert_eq!(key_for(S, COMMAND), named("⌘S"));
         assert_eq!(key_for(S, COMMAND | CGEventFlags::MaskShift), named("⇧⌘S"));
-        let all = COMMAND | CGEventFlags::MaskControl | CGEventFlags::MaskAlternate | CGEventFlags::MaskShift;
+        let all = COMMAND
+            | CGEventFlags::MaskControl
+            | CGEventFlags::MaskAlternate
+            | CGEventFlags::MaskShift;
         assert_eq!(key_for(96, all), named("⌃⌥⇧⌘F5"));
-        assert_eq!(key_for(S, COMMAND | CGEventFlags::MaskControl | CGEventFlags::MaskAlternate), named("⌃⌥⌘S"));
+        assert_eq!(
+            key_for(
+                S,
+                COMMAND | CGEventFlags::MaskControl | CGEventFlags::MaskAlternate
+            ),
+            named("⌃⌥⌘S")
+        );
         assert_eq!(key_for(18, COMMAND), named("⌘1"));
     }
 
@@ -501,7 +606,10 @@ mod tests {
     fn keys_without_command_are_ignored() {
         assert_eq!(key_for(S, CGEventFlags::empty()), None);
         assert_eq!(key_for(S, CGEventFlags::MaskShift), None);
-        assert_eq!(key_for(S, CGEventFlags::MaskControl | CGEventFlags::MaskAlternate), None);
+        assert_eq!(
+            key_for(S, CGEventFlags::MaskControl | CGEventFlags::MaskAlternate),
+            None
+        );
     }
 
     #[test]
@@ -510,8 +618,14 @@ mod tests {
             assert_eq!(key_for(keycode, COMMAND), None, "keycode {keycode}");
         }
         assert_eq!(key_for(6, COMMAND | CGEventFlags::MaskShift), None);
-        assert_eq!(key_for(C, COMMAND | CGEventFlags::MaskAlternate), named("⌥⌘C"));
-        assert_eq!(key_for(C, COMMAND | CGEventFlags::MaskControl), named("⌃⌘C"));
+        assert_eq!(
+            key_for(C, COMMAND | CGEventFlags::MaskAlternate),
+            named("⌥⌘C")
+        );
+        assert_eq!(
+            key_for(C, COMMAND | CGEventFlags::MaskControl),
+            named("⌃⌘C")
+        );
     }
 
     #[test]

@@ -14,9 +14,15 @@ impl TryFrom<String> for MediaName {
 
     fn try_from(name: String) -> Result<MediaName, String> {
         let valid = name.split_once('.').is_some_and(|(stem, ext)| {
-            stem.len() == 32 && stem.bytes().all(|b| b.is_ascii_hexdigit()) && matches!(ext, "png" | "jpg")
+            stem.len() == 32
+                && stem.bytes().all(|b| b.is_ascii_hexdigit())
+                && matches!(ext, "png" | "jpg")
         });
-        if valid { Ok(MediaName(name)) } else { Err(format!("not a media file name: {name}")) }
+        if valid {
+            Ok(MediaName(name))
+        } else {
+            Err(format!("not a media file name: {name}"))
+        }
     }
 }
 
@@ -41,7 +47,9 @@ impl std::ops::Deref for MediaName {
 }
 
 pub fn now() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 pub fn new_id() -> Id {
@@ -49,7 +57,11 @@ pub fn new_id() -> Id {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
-    h.write_u128(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+    h.write_u128(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos()),
+    );
     format!("{:016x}", h.finish())
 }
 
@@ -95,10 +107,21 @@ impl Rect {
     pub fn clamped(self) -> Rect {
         let x = self.x.clamp(0.0, 1.0);
         let y = self.y.clamp(0.0, 1.0);
-        Rect { x, y, w: self.w.clamp(0.0, 1.0 - x), h: self.h.clamp(0.0, 1.0 - y) }
+        Rect {
+            x,
+            y,
+            w: self.w.clamp(0.0, 1.0 - x),
+            h: self.h.clamp(0.0, 1.0 - y),
+        }
     }
     pub fn from_corners(a: (f32, f32), b: (f32, f32)) -> Rect {
-        Rect { x: a.0.min(b.0), y: a.1.min(b.1), w: (a.0 - b.0).abs(), h: (a.1 - b.1).abs() }.clamped()
+        Rect {
+            x: a.0.min(b.0),
+            y: a.1.min(b.1),
+            w: (a.0 - b.0).abs(),
+            h: (a.1 - b.1).abs(),
+        }
+        .clamped()
     }
     pub fn is_empty(self) -> bool {
         self.w <= 0.002 || self.h <= 0.002
@@ -165,15 +188,22 @@ impl Guide {
         }
     }
     pub fn action_count(&self) -> usize {
-        self.steps.iter().filter(|s| s.kind == StepKind::Action).count()
+        self.steps
+            .iter()
+            .filter(|s| s.kind == StepKind::Action)
+            .count()
     }
     pub fn cover(&self) -> Option<&Step> {
         self.steps.iter().find(|s| s.image.is_some())
     }
     pub fn step_number(&self, index: usize) -> Option<usize> {
         let step = self.steps.get(index)?;
-        (step.kind == StepKind::Action)
-            .then(|| self.steps[..=index].iter().filter(|s| s.kind == StepKind::Action).count())
+        (step.kind == StepKind::Action).then(|| {
+            self.steps[..=index]
+                .iter()
+                .filter(|s| s.kind == StepKind::Action)
+                .count()
+        })
     }
 }
 
@@ -187,7 +217,12 @@ pub enum SopStatus {
 }
 
 impl SopStatus {
-    pub const ALL: [SopStatus; 4] = [SopStatus::Draft, SopStatus::InReview, SopStatus::Approved, SopStatus::Archived];
+    pub const ALL: [SopStatus; 4] = [
+        SopStatus::Draft,
+        SopStatus::InReview,
+        SopStatus::Approved,
+        SopStatus::Archived,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             SopStatus::Draft => "Draft",
@@ -229,10 +264,18 @@ pub struct Section {
 
 impl Section {
     pub fn text(title: impl Into<String>, body: impl Into<String>) -> Section {
-        Section { id: new_id(), title: title.into(), body: SectionBody::Text(body.into()) }
+        Section {
+            id: new_id(),
+            title: title.into(),
+            body: SectionBody::Text(body.into()),
+        }
     }
     pub fn procedure(guides: Vec<Id>) -> Section {
-        Section { id: new_id(), title: "Procedure".into(), body: SectionBody::Guides(guides) }
+        Section {
+            id: new_id(),
+            title: "Procedure".into(),
+            body: SectionBody::Guides(guides),
+        }
     }
 }
 
@@ -261,8 +304,13 @@ pub struct Sop {
 
 impl Sop {
     pub fn next_review(&self) -> Option<i64> {
-        let approved = self.revisions.iter().rev().find(|r| r.note.starts_with("Approved"))?;
-        (self.review_months > 0).then(|| approved.date + i64::from(self.review_months) * 30 * 86_400)
+        let approved = self
+            .revisions
+            .iter()
+            .rev()
+            .find(|r| r.note.starts_with("Approved"))?;
+        (self.review_months > 0)
+            .then(|| approved.date + i64::from(self.review_months) * 30 * 86_400)
     }
     pub fn guide_ids(&self) -> impl Iterator<Item = &Id> {
         self.sections.iter().flat_map(|s| match &s.body {
@@ -281,7 +329,11 @@ pub enum FeedbackKind {
 }
 
 impl FeedbackKind {
-    pub const ALL: [FeedbackKind; 3] = [FeedbackKind::Bug, FeedbackKind::Idea, FeedbackKind::Question];
+    pub const ALL: [FeedbackKind; 3] = [
+        FeedbackKind::Bug,
+        FeedbackKind::Idea,
+        FeedbackKind::Question,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             FeedbackKind::Bug => "Bug",
@@ -339,7 +391,10 @@ impl Library {
         self.sops.iter_mut().find(|s| s.id == id)
     }
     pub fn sops_using(&self, guide: &str) -> Vec<&Sop> {
-        self.sops.iter().filter(|s| s.guide_ids().any(|g| g == guide)).collect()
+        self.sops
+            .iter()
+            .filter(|s| s.guide_ids().any(|g| g == guide))
+            .collect()
     }
 }
 
@@ -403,7 +458,15 @@ mod tests {
     #[test]
     fn rects_normalise() {
         let r = Rect::from_corners((0.75, 0.875), (0.25, 1.5));
-        assert_eq!(r, Rect { x: 0.25, y: 0.875, w: 0.5, h: 0.125 });
+        assert_eq!(
+            r,
+            Rect {
+                x: 0.25,
+                y: 0.875,
+                w: 0.5,
+                h: 0.125
+            }
+        );
         assert!(Rect::from_corners((0.5, 0.5), (0.5, 0.6)).is_empty());
         assert_ne!(new_id(), new_id());
     }

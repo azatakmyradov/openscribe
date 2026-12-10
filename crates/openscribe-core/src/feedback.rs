@@ -1,6 +1,12 @@
 use crate::model::{Feedback, FeedbackKind, new_id, now};
 
-pub fn new(kind: FeedbackKind, title: &str, body: &str, screen: &str, diagnostics: Option<String>) -> Feedback {
+pub fn new(
+    kind: FeedbackKind,
+    title: &str,
+    body: &str,
+    screen: &str,
+    diagnostics: Option<String>,
+) -> Feedback {
     Feedback {
         id: new_id(),
         kind,
@@ -25,7 +31,11 @@ pub fn diagnostics(screen: &str, guides: usize, sops: usize, capture: &str) -> S
 
 pub fn markdown(f: &Feedback) -> String {
     let mut out = format!("**{}** · reported from {}\n\n", f.kind.label(), f.screen);
-    out.push_str(if f.body.is_empty() { "_No details given._" } else { &f.body });
+    out.push_str(if f.body.is_empty() {
+        "_No details given._"
+    } else {
+        &f.body
+    });
     if let Some(d) = &f.diagnostics {
         out.push_str("\n\n<details><summary>Diagnostics</summary>\n\n```\n");
         out.push_str(d);
@@ -44,9 +54,17 @@ fn label(kind: FeedbackKind) -> &'static str {
 
 /// `owner/repo`, or None for anything that isn't one.
 pub fn parse_repo(repo: &str) -> Option<(&str, &str)> {
-    let repo = repo.trim().trim_start_matches("https://github.com/").trim_end_matches('/').trim_end_matches(".git");
+    let repo = repo
+        .trim()
+        .trim_start_matches("https://github.com/")
+        .trim_end_matches('/')
+        .trim_end_matches(".git");
     let (owner, name) = repo.split_once('/')?;
-    let ok = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+    let ok = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    };
     (ok(owner) && ok(name)).then_some((owner, name))
 }
 
@@ -80,12 +98,21 @@ mod tests {
     #[test]
     fn reads_reports_saved_with_context() {
         let old = r#"{"id":"a","kind":"bug","title":"t","body":"","context":"Home","diagnostics":null,"resolved":false,"created":0}"#;
-        assert_eq!(serde_json::from_str::<Feedback>(old).unwrap().screen, "Home");
+        assert_eq!(
+            serde_json::from_str::<Feedback>(old).unwrap().screen,
+            "Home"
+        );
     }
 
     #[test]
     fn issue_links() {
-        let f = new(FeedbackKind::Bug, "  Export & share fails ", "Steps:\n1. Export", "Guide editor", Some(diagnostics("Guide editor", 3, 1, "listening on 7457")));
+        let f = new(
+            FeedbackKind::Bug,
+            "  Export & share fails ",
+            "Steps:\n1. Export",
+            "Guide editor",
+            Some(diagnostics("Guide editor", 3, 1, "listening on 7457")),
+        );
         assert_eq!(f.title, "Export & share fails");
         let url = github_issue_url("https://github.com/me/openscribe.git", &f).unwrap();
         assert!(url.starts_with("https://github.com/me/openscribe/issues/new?title=%5BBug%5D%20Export%20%26%20share%20fails&body="));
@@ -100,6 +127,9 @@ mod tests {
     #[test]
     fn markdown_without_details() {
         let f = new(FeedbackKind::Idea, "t", "", "Home", None);
-        assert_eq!(markdown(&f), "**Idea** · reported from Home\n\n_No details given._");
+        assert_eq!(
+            markdown(&f),
+            "**Idea** · reported from Home\n\n_No details given._"
+        );
     }
 }

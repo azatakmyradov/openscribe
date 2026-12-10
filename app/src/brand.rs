@@ -24,7 +24,10 @@ fn glyph(mark: Mark, x: f32, y: f32) -> bool {
     match mark {
         Mark::Idle => (0.17..=0.29).contains(&d),
         Mark::Recording => d <= 0.21,
-        Mark::Paused => (0.3..=0.43).contains(&x) && (0.28..=0.72).contains(&y) || (0.57..=0.7).contains(&x) && (0.28..=0.72).contains(&y),
+        Mark::Paused => {
+            (0.3..=0.43).contains(&x) && (0.28..=0.72).contains(&y)
+                || (0.57..=0.7).contains(&x) && (0.28..=0.72).contains(&y)
+        }
     }
 }
 
@@ -53,7 +56,11 @@ pub fn rgba(mark: Mark, size: u32) -> Vec<u8> {
                 }
             }
             let alpha = tile as f32 / (N * N) as f32;
-            let white = if tile == 0 { 0.0 } else { ink as f32 / tile as f32 };
+            let white = if tile == 0 {
+                0.0
+            } else {
+                ink as f32 / tile as f32
+            };
             for c in bg {
                 out.push((c + (255.0 - c) * white).round() as u8);
             }
@@ -75,7 +82,10 @@ pub fn menu_bar_rgba(mark: Mark, size: u32) -> Vec<u8> {
         match mark {
             Mark::Idle => (0.29..=0.39).contains(&d) || d <= 0.15,
             Mark::Recording => d <= 0.27,
-            Mark::Paused => (0.3..=0.43).contains(&x) && (0.25..=0.75).contains(&y) || (0.57..=0.7).contains(&x) && (0.25..=0.75).contains(&y),
+            Mark::Paused => {
+                (0.3..=0.43).contains(&x) && (0.25..=0.75).contains(&y)
+                    || (0.57..=0.7).contains(&x) && (0.25..=0.75).contains(&y)
+            }
         }
     };
     let mut out = Vec::with_capacity((size * size * 4) as usize);
@@ -119,10 +129,18 @@ mod tests {
         }
         let rec = rgba(Mark::Recording, 32);
         let centre = ((16 * 32 + 16) * 4) as usize;
-        assert_eq!(&rec[centre..centre + 3], &[255, 255, 255], "record dot is white");
+        assert_eq!(
+            &rec[centre..centre + 3],
+            &[255, 255, 255],
+            "record dot is white"
+        );
         assert!(!png(Mark::Idle, 64).is_empty());
         let glyph = menu_bar_rgba(Mark::Idle, 36);
         assert_eq!(glyph[3], 0, "menu-bar glyph has no tile");
-        assert_eq!(glyph[((18 * 36 + 18) * 4 + 3) as usize], 255, "record dot at the centre");
+        assert_eq!(
+            glyph[((18 * 36 + 18) * 4 + 3) as usize],
+            255,
+            "record dot at the centre"
+        );
     }
 }
