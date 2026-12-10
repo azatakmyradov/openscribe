@@ -17,9 +17,9 @@ jobs:
       matrix:
         include:
           - name: macos
-            runner: [self-hosted, macOS, openscribe]
+            runner: macos-latest
           - name: windows
-            runner: [self-hosted, Windows, openscribe]
+            runner: windows-latest
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     defaults:
