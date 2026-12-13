@@ -6,7 +6,7 @@ Record a workflow once, in any app, and get a step-by-step guide with screenshot
 guides into SOPs with owners, review cycles and version history, and report bugs or ideas from
 anywhere in the app. Everything stays on your computer.
 
-OpenScribe runs on **macOS and Windows**.
+Installers target **Apple Silicon Macs and Windows x64**. See the [release checklist](docs/release.md) for packaging and publication.
 
 ## How it fits together
 

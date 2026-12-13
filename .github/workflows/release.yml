@@ -4,7 +4,15 @@ on:
   push:
     tags: ['v*']
   pull_request:
-    paths: [.github/workflows/release.yml]
+    paths:
+      - .github/workflows/release.yml
+      - 'packaging/**'
+      - 'app/**'
+      - 'crates/**'
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - extension/manifest.json
 
 permissions:
   contents: read
@@ -40,9 +48,6 @@ jobs:
           - runner: macos-latest
             target: aarch64-apple-darwin
             asset: openscribe-macos-arm64
-          - runner: macos-latest
-            target: x86_64-apple-darwin
-            asset: openscribe-macos-x64
           - runner: windows-latest
             target: x86_64-pc-windows-msvc
             asset: openscribe-windows-x64
@@ -56,15 +61,43 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
       - run: rustup target add ${{ matrix.target }}
       - run: cargo build -p openscribe --release --locked --target ${{ matrix.target }}
-      - name: Package
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      - run: mkdir dist
+      - name: Build and verify disk image
+        if: runner.os == 'macOS'
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: bash packaging/macos.sh target/${{ matrix.target }}/release/openscribe dist/${{ matrix.asset }}.dmg
+      - name: Build and test Windows Installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
-          mkdir dist
-          cd target/${{ matrix.target }}/release
-          if [ "$RUNNER_OS" = Windows ]; then
-            7z a "$GITHUB_WORKSPACE/dist/${{ matrix.asset }}.zip" openscribe.exe
-          else
-            tar -czf "$GITHUB_WORKSPACE/dist/${{ matrix.asset }}.tar.gz" openscribe
-          fi
+          dotnet tool install --tool-path .tools wix --version 5.0.2 --allow-roll-forward
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $binary = Resolve-Path target/${{ matrix.target }}/release/openscribe.exe
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          $imports = & $dumpbin /dependents $binary
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($imports -match '^\s*(VCRUNTIME|MSVCP|CONCRT)\d+.*\.dll$') {
+            throw "OpenScribe requires the Visual C++ Redistributable"
+          }
+          $msi = Join-Path $PWD dist "${{ matrix.asset }}.msi"
+          ./.tools/wix.exe build packaging/OpenScribe.wxs -arch x64 -d Version=$env:VERSION -d Binary=$binary -pdbtype none -o $msi
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+          $exe = Join-Path $env:ProgramFiles OpenScribe OpenScribe.exe
+          foreach ($action in '/i', '/x') {
+            $result = Start-Process msiexec.exe -ArgumentList "$action `"$msi`" /qn /norestart" -Wait -PassThru
+            if ($result.ExitCode) { throw "msiexec $action failed with $($result.ExitCode)" }
+            if ($action -eq '/i' -and (Get-FileHash $exe).Hash -ne (Get-FileHash $binary).Hash) {
+              throw "Installed executable differs from the build"
+            }
+          }
+          if (Test-Path $exe) { throw "Uninstall left the executable behind" }
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
