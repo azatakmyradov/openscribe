@@ -53,6 +53,8 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
       - run: rustup target add ${{ matrix.target }}
       - run: cargo build -p openscribe --release --locked --target ${{ matrix.target }}
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
       - run: mkdir dist
       - name: Build and verify disk image
         if: runner.os == 'macOS'
@@ -68,11 +70,18 @@ jobs:
           dotnet tool install --tool-path .tools wix --version 5.0.2 --allow-roll-forward
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $binary = Resolve-Path target/${{ matrix.target }}/release/openscribe.exe
-          $msi = Join-Path $PWD "dist/${{ matrix.asset }}.msi"
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          $imports = & $dumpbin /dependents $binary
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($imports -match '^\s*(VCRUNTIME|MSVCP|CONCRT)\d+.*\.dll$') {
+            throw "OpenScribe requires the Visual C++ Redistributable"
+          }
+          $msi = Join-Path $PWD dist "${{ matrix.asset }}.msi"
           ./.tools/wix.exe build packaging/OpenScribe.wxs -arch x64 -d Version=$env:VERSION -d Binary=$binary -pdbtype none -o $msi
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
-          $exe = Join-Path $env:ProgramFiles "OpenScribe/OpenScribe.exe"
+          $exe = Join-Path $env:ProgramFiles OpenScribe OpenScribe.exe
           foreach ($action in '/i', '/x') {
             $result = Start-Process msiexec.exe -ArgumentList "$action `"$msi`" /qn /norestart" -Wait -PassThru
             if ($result.ExitCode) { throw "msiexec $action failed with $($result.ExitCode)" }
