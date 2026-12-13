@@ -5,8 +5,9 @@
 - [ ] Choose a higher `MAJOR.MINOR.PATCH` version (MSI limits are 255.255.65535).
       Set the workspace version in `Cargo.toml` and the version in `extension/manifest.json`.
       Run `cargo metadata --format-version 1 > /dev/null` and include any workspace version changes in `Cargo.lock`.
-- [ ] Open a PR. Changes to either version file, the release workflow or `packaging/` run the Release workflow
-      without publishing. Check CI and download the Release artifacts from the Actions run.
+- [ ] Open a PR. The Release workflow builds without publishing for changes to either version file,
+      the release workflow, packaging, app or crate sources, Cargo.lock or the Rust toolchain.
+      Check CI and download artifacts from the Release run for the final PR revision. Keep the tested PR head commit locally and record its SHA.
 - [ ] On an Apple Silicon Mac, mount `openscribe-macos-arm64.dmg`, drag OpenScribe to Applications,
       then launch it. If macOS blocks an unverified developer, first confirm the download came from the
       expected GitHub run or release. Follow [Apple’s Open Anyway instructions](https://support.apple.com/en-us/102445)
@@ -27,21 +28,21 @@ publisher signature. Expect OS trust warnings and disclose these limitations in 
 
 ## Publish
 
-- [ ] Merge the reviewed changes and confirm CI passed for the intended commit on `main`.
-      Fetch the remote and confirm the commit and version before tagging. For example, in Bash:
+- [ ] Merge the reviewed PR and confirm CI passed on its merge commit. Copy the full tested PR head SHA
+      and the full merge SHA from GitHub. The tag workflow rebuilds the installers from source.
+- [ ] In Bash, enter those SHAs and the version without the `v` prefix. The checks below require the same
+      source tree and stop if `main` has advanced. If either check fails, review and retest the new revision.
+      **Pushing the tag publishes the release** once the builds pass.
 
   ```bash
-  git fetch origin --tags
-  git log -1 origin/main
-  git show origin/main:Cargo.toml | grep '^version ='
-  ```
-
-- [ ] Set the actual version below. Pushing this tag **publishes immediately** once the builds pass.
-      The workflow checks the tag against both version files.
-
-  ```bash
-  version=0.1.0
-  git tag -a "v$version" origin/main -m "OpenScribe $version" &&
+  read -rp 'Tested PR head SHA: ' tested
+  read -rp 'Merge SHA: ' release
+  read -rp 'Version (e.g. 0.1.0): ' version
+  git fetch origin --tags &&
+    test "$release" = "$(git rev-parse origin/main)" &&
+    git diff --quiet "$tested" "$release" -- &&
+    git show "$release:Cargo.toml" | grep -Fx "version = \"$version\"" &&
+    git tag -a "v$version" "$release" -m "OpenScribe $version" &&
     git push origin "refs/tags/v$version"
   ```
 
