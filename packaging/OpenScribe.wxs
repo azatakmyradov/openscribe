@@ -1,0 +1,31 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="OpenScribe"
+    Manufacturer="OpenScribe"
+    Version="$(var.Version)"
+    UpgradeCode="FA71FC8E-A778-4BE0-B841-3AC69B69C20E"
+    Scope="perMachine"
+  >
+    <MajorUpgrade DowngradeErrorMessage="A newer version of OpenScribe is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="InstallFolder" Name="OpenScribe">
+        <Component Id="DesktopApp" Guid="*">
+          <File Id="OpenScribeExe" Source="$(var.Binary)" Name="OpenScribe.exe" KeyPath="yes">
+            <Shortcut
+              Id="StartMenu"
+              Directory="ProgramMenuFolder"
+              Name="OpenScribe"
+              WorkingDirectory="InstallFolder"
+              Advertise="yes"
+            />
+          </File>
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <Feature Id="OpenScribe" Title="OpenScribe" Level="1">
+      <ComponentRef Id="DesktopApp" />
+    </Feature>
+  </Package>
+</Wix>
