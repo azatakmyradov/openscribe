@@ -66,12 +66,13 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           dotnet tool install --tool-path .tools wix --version 5.0.2 --allow-roll-forward
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $binary = Resolve-Path target/${{ matrix.target }}/release/openscribe.exe
-          $msi = "$PWD/dist/${{ matrix.asset }}.msi"
+          $msi = Join-Path $PWD "dist/${{ matrix.asset }}.msi"
           ./.tools/wix.exe build packaging/OpenScribe.wxs -arch x64 -d Version=$env:VERSION -d Binary=$binary -pdbtype none -o $msi
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
-          $exe = "$env:ProgramFiles/OpenScribe/OpenScribe.exe"
+          $exe = Join-Path $env:ProgramFiles "OpenScribe/OpenScribe.exe"
           foreach ($action in '/i', '/x') {
             $result = Start-Process msiexec.exe -ArgumentList "$action `"$msi`" /qn /norestart" -Wait -PassThru
             if ($result.ExitCode) { throw "msiexec $action failed with $($result.ExitCode)" }

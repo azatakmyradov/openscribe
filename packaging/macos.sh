@@ -1,6 +1,17 @@
 set -euo pipefail
 
-stage=$(mktemp -d)
+work=$(mktemp -d)
+stage="$work/stage"
+mount="$work/mount"
+mounted=false
+cleanup() {
+    if "$mounted"; then
+        hdiutil detach "$mount" || hdiutil detach -force "$mount"
+    fi
+    rm -rf "$work"
+}
+trap cleanup EXIT
+
 app="$stage/OpenScribe.app"
 mkdir -p "$app/Contents/MacOS"
 install -m 755 "$1" "$app/Contents/MacOS/openscribe"
@@ -17,9 +28,9 @@ codesign --force --sign - "$app"
 ln -s /Applications "$stage/Applications"
 hdiutil create -volname OpenScribe -srcfolder "$stage" -format UDZO "$2"
 
-mount=$(mktemp -d)
+mkdir "$mount"
 hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$2"
-trap 'hdiutil detach "$mount"' EXIT
+mounted=true
 codesign --verify --strict "$mount/OpenScribe.app"
-lipo -verify_arch arm64 "$mount/OpenScribe.app/Contents/MacOS/openscribe"
+lipo "$mount/OpenScribe.app/Contents/MacOS/openscribe" -verify_arch arm64
 test "$(readlink "$mount/Applications")" = /Applications

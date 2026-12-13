@@ -6,7 +6,7 @@
     UpgradeCode="FA71FC8E-A778-4BE0-B841-3AC69B69C20E"
     Scope="perMachine"
   >
-    <MajorUpgrade DowngradeErrorMessage="A newer version of OpenScribe is already installed." />
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of OpenScribe is already installed." />
     <MediaTemplate EmbedCab="yes" />
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="InstallFolder" Name="OpenScribe">
