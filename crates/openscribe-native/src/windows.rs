@@ -197,7 +197,7 @@ fn role_for(kind: UIA_CONTROLTYPE_ID, editable_document: bool) -> Role {
 }
 
 fn trimmed(text: windows::core::Result<windows::core::BSTR>) -> String {
-    text.map(|t| t.to_string().trim().to_string())
+    text.map(|t| t.display().to_string().trim().to_string())
         .unwrap_or_default()
 }
 
@@ -266,7 +266,7 @@ fn text_value(
     if let Some(pattern) = values {
         return unsafe { pattern.CurrentValue() }
             .ok()
-            .map(|value| capped(value.to_string()));
+            .map(|value| capped(value.display().to_string()));
     }
     let pattern =
         unsafe { element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) }
@@ -274,7 +274,7 @@ fn text_value(
     let range = unsafe { pattern.DocumentRange() }.ok()?;
     unsafe { range.GetText(MAX_TEXT as i32) }
         .ok()
-        .map(|text| capped(text.to_string()))
+        .map(|text| capped(text.display().to_string()))
 }
 
 fn capped(mut text: String) -> String {
