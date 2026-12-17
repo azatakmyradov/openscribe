@@ -6,7 +6,7 @@ license.workspace = true
 version.workspace = true
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
-xcap = "0.9.11"
+xcap = "0.10.1"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 
 [target.'cfg(windows)'.dependencies]
