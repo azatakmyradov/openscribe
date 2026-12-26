@@ -37,8 +37,6 @@ const BOTTOM: f32 = PAGE_H - 64.0;
 const STEP_INDENT: f32 = 28.0;
 const SHOT_GAP: f32 = 10.0;
 const PT_PER_PX: f32 = 72.0 / 96.0;
-const HEADING_ROOM: f32 = 48.0;
-const SUBHEADING_ROOM: f32 = 32.0;
 const KAPPA: f32 = 0.552_284_8;
 const MIN_SHOT_H: f32 = 160.0;
 const FIT_SLACK: f32 = 0.5;
@@ -277,7 +275,7 @@ impl Pager {
         while start < n {
             let top = para.line_box(start).0;
             let mut end = start;
-            while end < n && para.line_box(end).1 - top <= self.room() {
+            while end < n && para.line_box(end).1 - top <= self.room() + FIT_SLACK {
                 end += 1;
             }
             if end == start {
@@ -345,16 +343,52 @@ struct Column {
 
 const PAD_X: f32 = 8.0;
 const PAD_Y: f32 = 6.0;
+const HEAD_GAP: f32 = 18.0;
+const SUB_GAP: f32 = 8.0;
+const HEAD_PAD: f32 = 10.0;
+const CALLOUT_PAD: f32 = 8.0;
 
-fn table(
-    t: &mut Typesetter,
-    p: &mut Pager,
-    cols: &[Column],
-    head: Option<&[&str]>,
-    rows: &[Vec<String>],
-) {
-    let row = |t: &mut Typesetter, cells: &[&str], header: bool| -> (Vec<Rc<Para>>, f32) {
-        let paras: Vec<Rc<Para>> = cols
+fn fits(h: f32, above: f32) -> bool {
+    h <= BOTTOM - TOP - above + FIT_SLACK
+}
+
+struct Table {
+    cols: Vec<Column>,
+    head: Option<Vec<String>>,
+    rows: Vec<Vec<String>>,
+}
+
+fn table_of(b: &Block) -> Option<Table> {
+    let col = |width, key| Column { width, key };
+    match b {
+        Block::Meta(rows) => Some(Table {
+            cols: vec![col(130.0, true), col(WIDTH - 130.0, false)],
+            head: None,
+            rows: rows
+                .iter()
+                .map(|(k, v)| vec![k.to_string(), v.clone()])
+                .collect(),
+        }),
+        Block::Revisions(rows) => Some(Table {
+            cols: vec![
+                col(70.0, false),
+                col(90.0, false),
+                col(WIDTH - 160.0, false),
+            ],
+            head: Some(vec!["Version".into(), "Date".into(), "Change".into()]),
+            rows: rows
+                .iter()
+                .map(|(v, d, n)| vec![v.clone(), d.clone(), n.clone()])
+                .collect(),
+        }),
+        _ => None,
+    }
+}
+
+impl Table {
+    fn row(&self, t: &mut Typesetter, cells: &[String], header: bool) -> (Vec<Rc<Para>>, f32) {
+        let paras: Vec<Rc<Para>> = self
+            .cols
             .iter()
             .zip(cells)
             .map(|(c, text)| {
@@ -368,86 +402,107 @@ fn table(
             .collect();
         let h = paras.iter().map(|p| p.height()).fold(0.0, f32::max) + 2.0 * PAD_Y;
         (paras, h)
-    };
-    let draw = |p: &mut Pager, paras: &[Rc<Para>], h: f32, fill: Option<Color>| {
-        let mut x = LEFT;
-        for (c, para) in cols.iter().zip(paras) {
-            p.rect((x, p.y, c.width, h), 0.0, fill, Some(LINE));
-            p.text_at(para, x + PAD_X, p.y + PAD_Y);
-            x += c.width;
-        }
-        p.y += h;
-    };
-    let head = head.map(|cells| row(t, cells, true));
-    let head_h = head.as_ref().map_or(0.0, |(_, hh)| *hh);
-    let draw_head = |p: &mut Pager| {
-        if let Some((hp, hh)) = &head {
-            draw(p, hp, *hh, Some(CARD));
-        }
-    };
-    let mut first = true;
-    for cells in rows {
-        let cells: Vec<&str> = cells.iter().map(String::as_str).collect();
-        let (paras, h) = row(t, &cells, false);
-        let page = p.pages.len();
-        let h = h.min(BOTTOM - TOP - head_h);
-        p.break_unless_fits(h + if first { head_h } else { 0.0 });
-        if first || p.pages.len() != page {
-            draw_head(p);
-        }
-        first = false;
-        let mut starts = vec![0; paras.len()];
-        loop {
-            let room = p.room() - 2.0 * PAD_Y;
-            let mut seg: Vec<(usize, usize, f32)> = Vec::new();
-            for (para, &start) in paras.iter().zip(&starts) {
-                let n = para.layout.len();
-                let top = para.line_box(start).0;
-                let mut end = start;
-                while end < n && para.line_box(end).1 - top <= room {
-                    end += 1;
-                }
-                if end == start && start < n && p.at_top() {
-                    end += 1;
-                }
-                seg.push((start, end, top));
-            }
-            let h = paras
-                .iter()
-                .zip(&seg)
-                .filter(|(_, (s, e, _))| e > s)
-                .map(|(para, (_, e, top))| para.line_box(e - 1).1 - top)
-                .fold(0.0, f32::max)
-                + 2.0 * PAD_Y;
-            let mut x = LEFT;
-            for ((c, para), &(start, end, top)) in cols.iter().zip(&paras).zip(&seg) {
-                p.rect((x, p.y, c.width, h), 0.0, None, Some(LINE));
-                if end > start {
-                    p.push(Op::Text {
-                        para: para.clone(),
-                        lines: start..end,
-                        x: x + PAD_X,
-                        layout_y: p.y + PAD_Y - top,
-                    });
-                }
-                x += c.width;
-            }
-            p.y += h;
-            if paras
-                .iter()
-                .zip(&seg)
-                .all(|(para, s)| s.1 >= para.layout.len())
-            {
-                break;
-            }
-            starts = seg.iter().map(|s| s.1).collect();
-            p.new_page();
-            draw_head(p);
-        }
     }
-    if first && let Some((hp, hh)) = &head {
-        p.break_unless_fits(*hh);
-        draw(p, hp, *hh, Some(CARD));
+
+    fn head(&self, t: &mut Typesetter) -> Option<(Vec<Rc<Para>>, f32)> {
+        self.head.as_ref().map(|cells| self.row(t, cells, true))
+    }
+
+    fn keep(&self, t: &mut Typesetter, above: f32) -> f32 {
+        let head_h = self.head(t).map_or(0.0, |h| h.1);
+        let first = self
+            .rows
+            .first()
+            .map_or(0.0, |cells| self.row(t, cells, false).1);
+        head_h + first.min(BOTTOM - TOP - above - head_h).max(0.0)
+    }
+
+    fn draw(&self, t: &mut Typesetter, p: &mut Pager, above: f32) {
+        let head = self.head(t);
+        let head_h = head.as_ref().map_or(0.0, |h| h.1);
+        let draw_head = |p: &mut Pager| {
+            if let Some((paras, h)) = &head {
+                let mut x = LEFT;
+                for (c, para) in self.cols.iter().zip(paras) {
+                    p.rect((x, p.y, c.width, *h), 0.0, Some(CARD), Some(LINE));
+                    p.text_at(para, x + PAD_X, p.y + PAD_Y);
+                    x += c.width;
+                }
+                p.y += h;
+            }
+        };
+        p.break_unless_fits(self.keep(t, above));
+        draw_head(p);
+        for (i, cells) in self.rows.iter().enumerate() {
+            let (paras, h) = self.row(t, cells, false);
+            if i > 0 {
+                let page = p.pages.len();
+                p.break_unless_fits(h.min(BOTTOM - TOP - head_h));
+                if p.pages.len() != page {
+                    draw_head(p);
+                }
+            }
+            let mut starts = vec![0; paras.len()];
+            let mut fresh = false;
+            loop {
+                let room = p.room() - 2.0 * PAD_Y + FIT_SLACK;
+                let force = fresh || p.at_top();
+                let seg: Vec<(usize, usize, f32)> = paras
+                    .iter()
+                    .zip(&starts)
+                    .map(|(para, &start)| {
+                        let n = para.layout.len();
+                        let top = para.line_box(start).0;
+                        let mut end = start;
+                        while end < n && para.line_box(end).1 - top <= room {
+                            end += 1;
+                        }
+                        if end == start && start < n && force {
+                            end += 1;
+                        }
+                        (start, end, top)
+                    })
+                    .collect();
+                let done = paras
+                    .iter()
+                    .zip(&seg)
+                    .all(|(para, s)| s.1 >= para.layout.len());
+                if !done && seg.iter().all(|(s, e, _)| s == e) {
+                    p.new_page();
+                    draw_head(p);
+                    fresh = true;
+                    continue;
+                }
+                let h = paras
+                    .iter()
+                    .zip(&seg)
+                    .filter(|(_, (s, e, _))| e > s)
+                    .map(|(para, (_, e, top))| para.line_box(e - 1).1 - top)
+                    .fold(0.0, f32::max)
+                    + 2.0 * PAD_Y;
+                let mut x = LEFT;
+                for ((c, para), &(start, end, top)) in self.cols.iter().zip(&paras).zip(&seg) {
+                    p.rect((x, p.y, c.width, h), 0.0, None, Some(LINE));
+                    if end > start {
+                        p.push(Op::Text {
+                            para: para.clone(),
+                            lines: start..end,
+                            x: x + PAD_X,
+                            layout_y: p.y + PAD_Y - top,
+                        });
+                    }
+                    x += c.width;
+                }
+                p.y += h;
+                if done {
+                    break;
+                }
+                starts = seg.iter().map(|s| s.1).collect();
+                p.new_page();
+                draw_head(p);
+                fresh = true;
+            }
+        }
     }
 }
 
@@ -471,37 +526,116 @@ fn shot_size(png: &[u8], above: f32) -> Result<(f32, f32)> {
     Ok((iw, ih))
 }
 
-fn heading_room(b: &Block) -> Option<f32> {
+struct HeadingPlan {
+    para: Rc<Para>,
+    gap: f32,
+    height: f32,
+}
+
+fn heading_plan(t: &mut Typesetter, b: &Block) -> Option<HeadingPlan> {
     match b {
-        Block::Heading(_) => Some(HEADING_ROOM),
+        Block::Heading(h) => {
+            let para = t.plain(h, H2, WIDTH);
+            Some(HeadingPlan {
+                height: para.height() + 2.0 * HEAD_PAD,
+                para,
+                gap: HEAD_GAP,
+            })
+        }
         Block::Step {
             kind: StepKind::Heading,
+            text,
             ..
-        } => Some(SUBHEADING_ROOM),
+        } => {
+            let para = t.marked(text, H3, WIDTH, "");
+            Some(HeadingPlan {
+                height: para.height() + HEAD_PAD,
+                para,
+                gap: SUB_GAP,
+            })
+        }
         _ => None,
     }
 }
 
-fn keep_with(t: &mut Typesetter, blocks: &[Block], i: usize, above: f32) -> Result<f32> {
-    if let Some(room) = blocks.get(i).and_then(heading_room) {
-        return Ok(room + keep_with(t, blocks, i + 1, above + room)?);
+struct StepPlan {
+    para: Rc<Para>,
+    shot: Option<(f32, f32)>,
+    keep: f32,
+}
+
+fn step_plan(t: &mut Typesetter, text: &str, image: Option<&[u8]>, above: f32) -> Result<StepPlan> {
+    let para = t.marked(text, BODY, WIDTH - STEP_INDENT, "");
+    let shot = image
+        .map(|png| shot_size(png, above + para.height()))
+        .transpose()?;
+    let full = para.height() + shot.map_or(0.0, |s| SHOT_GAP + s.1);
+    let keep = [full, para.height()]
+        .into_iter()
+        .find(|h| fits(*h, above))
+        .unwrap_or(para.line_box(0).1);
+    Ok(StepPlan { para, shot, keep })
+}
+
+struct CalloutPlan {
+    para: Rc<Para>,
+    bg: Color,
+    boxed: bool,
+    keep: f32,
+}
+
+fn callout_plan(
+    t: &mut Typesetter,
+    kind: StepKind,
+    label: &str,
+    text: &str,
+    above: f32,
+) -> CalloutPlan {
+    let (bg, fg) = if kind == StepKind::Tip { TIP } else { ALERT };
+    let style = Style { color: fg, ..BODY };
+    let para = t.marked(text, style, WIDTH - 24.0, &format!("{label}: "));
+    let h = para.height() + 2.0 * CALLOUT_PAD;
+    let boxed = fits(h, above);
+    let keep = if boxed { h } else { para.line_box(0).1 };
+    CalloutPlan {
+        para,
+        bg,
+        boxed,
+        keep,
     }
-    Ok(match blocks.get(i) {
-        Some(Block::Step {
-            kind: StepKind::Action,
-            text,
-            image,
-            ..
-        }) => {
-            let para = t.marked(text, BODY, WIDTH - STEP_INDENT, "");
-            let shot = match image {
-                Some(png) => SHOT_GAP + shot_size(png, above + para.height())?.1,
-                None => 0.0,
-            };
-            para.line_box(0).1 + shot
-        }
-        Some(_) => HEADING_ROOM,
-        None => 0.0,
+}
+
+fn text_line(t: &mut Typesetter, line: &super::Line) -> (Rc<Para>, f32) {
+    if line.bullet {
+        (t.marked(line.text, BODY, WIDTH - 14.0, ""), LEFT + 14.0)
+    } else {
+        (t.marked(line.text, BODY, WIDTH, ""), LEFT)
+    }
+}
+
+fn keep(t: &mut Typesetter, blocks: &[Block], i: usize, above: f32) -> Result<f32> {
+    let Some(b) = blocks.get(i) else {
+        return Ok(0.0);
+    };
+    if let Some(h) = heading_plan(t, b) {
+        let gap = blocks
+            .get(i + 1)
+            .and_then(|n| heading_plan(t, n))
+            .map_or(0.0, |n| n.gap);
+        let rest = keep(t, blocks, i + 1, above + h.height + gap)?;
+        return Ok(h.height + gap + rest);
+    }
+    Ok(match b {
+        Block::Step {
+            kind, text, image, ..
+        } => match callout(*kind) {
+            Some((_, label)) => callout_plan(t, *kind, label, text, above).keep,
+            None => step_plan(t, text, image.as_deref(), above)?.keep,
+        },
+        Block::Text(text) => text_lines(text)
+            .next()
+            .map_or(0.0, |line| text_line(t, &line).0.line_box(0).1),
+        b => table_of(b).map_or(0.0, |tbl| tbl.keep(t, above)),
     })
 }
 
@@ -509,21 +643,11 @@ fn step(
     t: &mut Typesetter,
     p: &mut Pager,
     number: Option<usize>,
-    text: &str,
+    plan: StepPlan,
     image: Option<&[u8]>,
-    above: f32,
 ) -> Result<()> {
-    let para = t.marked(text, BODY, WIDTH - STEP_INDENT, "");
-    let shot = match image {
-        Some(png) => {
-            let (iw, ih) = shot_size(png, above + para.height())?;
-            let (png, _, _) = fit_png(png)?;
-            Some((Image::from_png(png.into(), true)?, iw, ih))
-        }
-        None => None,
-    };
-    let need = para.height() + shot.as_ref().map_or(0.0, |s| SHOT_GAP + s.2);
-    p.break_unless_fits(need);
+    let StepPlan { para, shot, keep } = plan;
+    p.break_unless_fits(keep);
     if let Some(n) = number {
         let (top, bottom) = para.line_box(0);
         let cy = p.y + (top + bottom) / 2.0;
@@ -534,7 +658,9 @@ fn step(
         p.text_at(&num, LEFT + r - nw / 2.0, cy - nh / 2.0);
     }
     p.text(&para, LEFT + STEP_INDENT);
-    if let Some((image, w, h)) = shot {
+    if let (Some((w, h)), Some(png)) = (shot, image) {
+        let (png, _, _) = fit_png(png)?;
+        let image = Image::from_png(png.into(), true)?;
         p.y += SHOT_GAP;
         p.break_unless_fits(h);
         let (x, y) = (LEFT + STEP_INDENT, p.y);
@@ -554,129 +680,80 @@ fn layout(t: &mut Typesetter, doc: &Doc) -> Result<Pager> {
     let sub = t.plain(&doc.subtitle, SUBTITLE, WIDTH);
     p.text(&sub, LEFT);
     p.y += 22.0;
-    let mut above = 0.0;
+    let mut above = p.y - TOP;
     for (i, b) in doc.blocks.iter().enumerate() {
-        let below = above + heading_room(b).unwrap_or(0.0);
-        match b {
-            Block::Meta(rows) => {
-                let cols = [
-                    Column {
-                        width: 130.0,
-                        key: true,
-                    },
-                    Column {
-                        width: WIDTH - 130.0,
-                        key: false,
-                    },
-                ];
-                let rows: Vec<Vec<String>> = rows
-                    .iter()
-                    .map(|(k, v)| vec![k.to_string(), v.clone()])
-                    .collect();
-                table(t, &mut p, &cols, None, &rows);
-                p.y += 8.0;
-            }
-            Block::Heading(h) => {
-                let para = t.plain(h, H2, WIDTH);
-                p.space_unless_top(18.0);
-                let next = keep_with(t, &doc.blocks, i + 1, below)?;
-                p.break_unless_fits(20.0 + para.height() + next);
+        let mut next_above = 0.0;
+        if let Some(h) = heading_plan(t, b) {
+            p.space_unless_top(h.gap);
+            p.break_unless_fits(keep(t, &doc.blocks, i, above)?);
+            if let Block::Heading(title) = b {
                 if !p.at_top() {
                     p.rect((LEFT, p.y, WIDTH, 0.0), 0.0, None, Some(LINE));
                 }
-                p.y += 10.0;
-                p.heading(0, h);
-                p.text(&para, LEFT);
-                p.y += 10.0;
-            }
-            Block::Text(text) => {
-                for line in text_lines(text) {
-                    let (x, w) = if line.bullet {
-                        (LEFT + 14.0, WIDTH - 14.0)
-                    } else {
-                        (LEFT, WIDTH)
-                    };
-                    let para = t.marked(line.text, BODY, w, "");
-                    p.break_unless_fits(para.line_box(0).1);
-                    if line.bullet {
-                        let dot = t.plain("•", BODY, 14.0);
-                        let y = p.y;
-                        p.text_at(&dot, LEFT + 3.0, y);
-                    }
-                    p.text(&para, x);
-                    p.y += 5.0;
-                }
-                p.y += 6.0;
-            }
-            Block::Step {
-                kind: StepKind::Heading,
-                text,
-                ..
-            } => {
-                let para = t.marked(text, H3, WIDTH, "");
-                p.space_unless_top(8.0);
-                let next = keep_with(t, &doc.blocks, i + 1, below)?;
-                p.break_unless_fits(para.height() + 10.0 + next);
+                p.y += HEAD_PAD;
+                p.heading(0, title);
+            } else if let Block::Step { text, .. } = b {
                 p.heading(1, &plain(text));
-                p.text(&para, LEFT);
-                p.y += 10.0;
             }
-            Block::Step {
-                number,
-                kind,
-                text,
-                image,
-            } => match callout(*kind) {
-                Some((_, label)) => {
-                    let (bg, fg) = if *kind == StepKind::Tip { TIP } else { ALERT };
-                    let style = Style { color: fg, ..BODY };
-                    let para = t.marked(text, style, WIDTH - 24.0, &format!("{label}: "));
-                    let h = para.height() + 16.0;
-                    if h <= BOTTOM - TOP {
-                        p.break_unless_fits(h);
-                        p.rect((LEFT, p.y, WIDTH, h), 6.0, Some(bg), None);
-                        p.text_at(&para, LEFT + 12.0, p.y + 8.0);
-                        p.y += h;
-                    } else {
-                        p.text(&para, LEFT);
+            p.text(&h.para, LEFT);
+            p.y += HEAD_PAD;
+            let gap = doc
+                .blocks
+                .get(i + 1)
+                .and_then(|n| heading_plan(t, n))
+                .map_or(0.0, |n| n.gap);
+            next_above = above + h.height + gap;
+        } else {
+            match b {
+                Block::Text(text) => {
+                    for line in text_lines(text) {
+                        let (para, x) = text_line(t, &line);
+                        p.break_unless_fits(para.line_box(0).1);
+                        if line.bullet {
+                            let dot = t.plain("•", BODY, 14.0);
+                            let y = p.y;
+                            p.text_at(&dot, LEFT + 3.0, y);
+                        }
+                        p.text(&para, x);
+                        p.y += 5.0;
                     }
-                    p.y += 14.0;
+                    p.y += 6.0;
                 }
-                None => step(t, &mut p, *number, text, image.as_deref(), above)?,
-            },
-            Block::Revisions(rows) => {
-                let cols = [
-                    Column {
-                        width: 70.0,
-                        key: false,
-                    },
-                    Column {
-                        width: 90.0,
-                        key: false,
-                    },
-                    Column {
-                        width: WIDTH - 160.0,
-                        key: false,
-                    },
-                ];
-                let rows: Vec<Vec<String>> = rows
-                    .iter()
-                    .map(|(v, d, n)| vec![v.clone(), d.clone(), n.clone()])
-                    .collect();
-                table(
-                    t,
-                    &mut p,
-                    &cols,
-                    Some(&["Version", "Date", "Change"]),
-                    &rows,
-                );
+                Block::Step {
+                    number,
+                    kind,
+                    text,
+                    image,
+                } => match callout(*kind) {
+                    Some((_, label)) => {
+                        let c = callout_plan(t, *kind, label, text, above);
+                        p.break_unless_fits(c.keep);
+                        if c.boxed {
+                            let h = c.para.height() + 2.0 * CALLOUT_PAD;
+                            p.rect((LEFT, p.y, WIDTH, h), 6.0, Some(c.bg), None);
+                            p.text_at(&c.para, LEFT + 12.0, p.y + CALLOUT_PAD);
+                            p.y += h;
+                        } else {
+                            p.text(&c.para, LEFT);
+                        }
+                        p.y += 14.0;
+                    }
+                    None => {
+                        let plan = step_plan(t, text, image.as_deref(), above)?;
+                        step(t, &mut p, *number, plan, image.as_deref())?;
+                    }
+                },
+                b => {
+                    if let Some(tbl) = table_of(b) {
+                        tbl.draw(t, &mut p, above);
+                        if matches!(b, Block::Meta(_)) {
+                            p.y += 8.0;
+                        }
+                    }
+                }
             }
         }
-        above = if heading_room(b).is_some() {
-            below
-        } else {
-            0.0
-        };
+        above = next_above;
     }
     let total = p.pages.len();
     let made = t.plain("Made with OpenScribe", FOOTER, WIDTH);
