@@ -2720,6 +2720,7 @@ name = "openscribe-core"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "fontique",
  "image",
  "krilla",
  "parley",
