@@ -148,7 +148,7 @@ impl Typesetter {
             .layouts
             .ranged_builder(&mut self.fonts, &text, 1.0, false);
         b.push_default(StyleProperty::FontFamily(FontFamily::from(
-            "Inter, \"Segoe UI Symbol\", \"Apple Symbols\", \"Noto Sans Symbols 2\"",
+            "Inter, emoji, \"Segoe UI Symbol\", \"Apple Symbols\", \"Noto Sans Symbols 2\", \"Cambria Math\", \"Noto Sans Math\"",
         )));
         b.push_default(StyleProperty::FontSize(style.size));
         b.push_default(StyleProperty::FontWeight(FontWeight::new(style.weight)));

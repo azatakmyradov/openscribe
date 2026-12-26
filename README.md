@@ -45,9 +45,9 @@ Chrome extension ──HTTP (127.0.0.1, pairing token)──▶ capture server �
   and card fields are covered automatically in browser screenshots.
 - SOPs from templates (standard, quick, onboarding) with document ID, owner, department, review
   cycle, status (draft → in review → approved → archived) and automatic version history.
-- Export guides and SOPs as a PDF (A4, with bookmarks and page numbers), a Word document that
-  uses Word's own heading and list styles, a self-contained HTML page, or Markdown with an image
-  folder, or copy the steps as text. PDFs embed [Inter](crates/openscribe-core/assets/fonts)
+- Export guides and SOPs as a PDF (A4, with page numbers and a bookmark for each section), a
+  Word document that uses Word's own heading styles, a self-contained HTML page, or Markdown with
+  an image folder, or copy the steps as text. PDFs embed [Inter](crates/openscribe-core/assets/fonts)
   (SIL Open Font License) and fall back to system fonts for other scripts.
 - In-app reporting (<kbd>⇧⌘F</kbd> on macOS, <kbd>Ctrl+Shift+F</kbd> on Windows) with optional
   diagnostics, stored locally and sent to GitHub as a prefilled issue when you choose.
