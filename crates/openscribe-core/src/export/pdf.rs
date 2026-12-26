@@ -14,11 +14,11 @@ use krilla::outline::{Outline, OutlineNode};
 use krilla::page::PageSettings;
 use krilla::paint::{Fill, FillRule, Stroke};
 use krilla::surface::Surface;
-use krilla::text::{Font, GlyphId, KrillaGlyph};
+use krilla::text::{Font, GlyphId, KrillaGlyph, Tag};
 use parley::fontique::Blob;
 use parley::{
-    Alignment, AlignmentOptions, FontContext, FontData, FontFamily, FontWeight, Layout,
-    LayoutContext, LineHeight, PositionedLayoutItem, StyleProperty,
+    Alignment, AlignmentOptions, FontContext, FontFamily, FontWeight, GlyphRun, Layout,
+    LayoutContext, LineHeight, OverflowWrap, PositionedLayoutItem, StyleProperty,
 };
 
 use super::{Block, Doc, Result, Run, callout, fit_png, markup, text_lines};
@@ -40,6 +40,8 @@ const PT_PER_PX: f32 = 72.0 / 96.0;
 const HEADING_ROOM: f32 = 48.0;
 const SUBHEADING_ROOM: f32 = 32.0;
 const KAPPA: f32 = 0.552_284_8;
+const MIN_SHOT_H: f32 = 160.0;
+const FIT_SLACK: f32 = 0.5;
 
 type Color = [u8; 3];
 const FG: Color = [24, 24, 27];
@@ -107,6 +109,17 @@ impl Para {
     }
 }
 
+fn printable(s: &str) -> String {
+    s.chars()
+        .filter_map(|c| match c {
+            '\t' => Some(' '),
+            '\n' => Some(c),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .collect()
+}
+
 struct Typesetter {
     fonts: FontContext,
     layouts: LayoutContext<Color>,
@@ -131,7 +144,8 @@ impl Typesetter {
     }
 
     fn para(&mut self, runs: &[Run], style: Style, width: f32) -> Rc<Para> {
-        let text: String = runs.iter().map(|r| r.text).collect();
+        let runs: Vec<(String, bool)> = runs.iter().map(|r| (printable(r.text), r.bold)).collect();
+        let text: String = runs.iter().map(|r| r.0.as_str()).collect();
         let mut b = self
             .layouts
             .ranged_builder(&mut self.fonts, &text, 1.0, false);
@@ -142,15 +156,16 @@ impl Typesetter {
             style.line,
         )));
         b.push_default(StyleProperty::Brush(style.color));
+        b.push_default(StyleProperty::OverflowWrap(OverflowWrap::Anywhere));
         let mut at = 0;
-        for r in runs {
-            if r.bold {
+        for (t, bold) in &runs {
+            if *bold {
                 b.push(
                     StyleProperty::FontWeight(FontWeight::new(600.0)),
-                    at..at + r.text.len(),
+                    at..at + t.len(),
                 );
             }
-            at += r.text.len();
+            at += t.len();
         }
         let mut layout = b.build(&text);
         layout.break_all_lines(Some(width));
@@ -164,7 +179,7 @@ impl Typesetter {
 
     fn marked(&mut self, text: &str, mut style: Style, width: f32, prefix: &str) -> Rc<Para> {
         let mut m = markup(text);
-        if m.emphasis {
+        if m.emphasis && style.color == FG {
             style.color = MUTED;
         }
         if !prefix.is_empty() {
@@ -241,7 +256,7 @@ impl Pager {
     }
 
     fn break_unless_fits(&mut self, h: f32) {
-        if h > self.room() && !self.at_top() {
+        if h > self.room() + FIT_SLACK && !self.at_top() {
             self.new_page();
         }
     }
@@ -364,20 +379,71 @@ fn table(
         p.y += h;
     };
     let head = head.map(|cells| row(t, cells, true));
+    let head_h = head.as_ref().map_or(0.0, |(_, hh)| *hh);
+    let draw_head = |p: &mut Pager| {
+        if let Some((hp, hh)) = &head {
+            draw(p, hp, *hh, Some(CARD));
+        }
+    };
     let mut first = true;
     for cells in rows {
         let cells: Vec<&str> = cells.iter().map(String::as_str).collect();
         let (paras, h) = row(t, &cells, false);
-        let head_h = head.as_ref().map_or(0.0, |(_, hh)| *hh);
         let page = p.pages.len();
+        let h = h.min(BOTTOM - TOP - head_h);
         p.break_unless_fits(h + if first { head_h } else { 0.0 });
-        if let Some((hp, hh)) = &head
-            && (first || p.pages.len() != page)
-        {
-            draw(p, hp, *hh, Some(CARD));
+        if first || p.pages.len() != page {
+            draw_head(p);
         }
         first = false;
-        draw(p, &paras, h, None);
+        let mut starts = vec![0; paras.len()];
+        loop {
+            let room = p.room() - 2.0 * PAD_Y;
+            let mut seg: Vec<(usize, usize, f32)> = Vec::new();
+            for (para, &start) in paras.iter().zip(&starts) {
+                let n = para.layout.len();
+                let top = para.line_box(start).0;
+                let mut end = start;
+                while end < n && para.line_box(end).1 - top <= room {
+                    end += 1;
+                }
+                if end == start && start < n && p.at_top() {
+                    end += 1;
+                }
+                seg.push((start, end, top));
+            }
+            let h = paras
+                .iter()
+                .zip(&seg)
+                .filter(|(_, (s, e, _))| e > s)
+                .map(|(para, (_, e, top))| para.line_box(e - 1).1 - top)
+                .fold(0.0, f32::max)
+                + 2.0 * PAD_Y;
+            let mut x = LEFT;
+            for ((c, para), &(start, end, top)) in cols.iter().zip(&paras).zip(&seg) {
+                p.rect((x, p.y, c.width, h), 0.0, None, Some(LINE));
+                if end > start {
+                    p.push(Op::Text {
+                        para: para.clone(),
+                        lines: start..end,
+                        x: x + PAD_X,
+                        layout_y: p.y + PAD_Y - top,
+                    });
+                }
+                x += c.width;
+            }
+            p.y += h;
+            if paras
+                .iter()
+                .zip(&seg)
+                .all(|(para, s)| s.1 >= para.layout.len())
+            {
+                break;
+            }
+            starts = seg.iter().map(|s| s.1).collect();
+            p.new_page();
+            draw_head(p);
+        }
     }
     if first && let Some((hp, hh)) = &head {
         p.break_unless_fits(*hh);
@@ -385,7 +451,7 @@ fn table(
     }
 }
 
-fn shot_size(png: &[u8], text_h: f32) -> Result<(f32, f32)> {
+fn shot_size(png: &[u8], above: f32) -> Result<(f32, f32)> {
     let (w, h) = image::ImageReader::new(std::io::Cursor::new(png))
         .with_guessed_format()
         .map_err(|e| e.to_string())?
@@ -394,7 +460,10 @@ fn shot_size(png: &[u8], text_h: f32) -> Result<(f32, f32)> {
     let (w, h) = (w.max(1) as f32, h.max(1) as f32);
     let mut iw = (WIDTH - STEP_INDENT).min(w * PT_PER_PX);
     let mut ih = iw * h / w;
-    let max = BOTTOM - TOP - text_h - SHOT_GAP;
+    let max = match BOTTOM - TOP - above - SHOT_GAP {
+        m if m < MIN_SHOT_H => BOTTOM - TOP,
+        m => m,
+    };
     if ih > max {
         iw *= max / ih;
         ih = max;
@@ -402,13 +471,22 @@ fn shot_size(png: &[u8], text_h: f32) -> Result<(f32, f32)> {
     Ok((iw, ih))
 }
 
-fn keep_with(t: &mut Typesetter, blocks: &[Block], i: usize) -> Result<f32> {
-    Ok(match blocks.get(i) {
-        Some(Block::Heading(_)) => HEADING_ROOM + keep_with(t, blocks, i + 1)?,
-        Some(Block::Step {
+fn heading_room(b: &Block) -> Option<f32> {
+    match b {
+        Block::Heading(_) => Some(HEADING_ROOM),
+        Block::Step {
             kind: StepKind::Heading,
             ..
-        }) => SUBHEADING_ROOM + keep_with(t, blocks, i + 1)?,
+        } => Some(SUBHEADING_ROOM),
+        _ => None,
+    }
+}
+
+fn keep_with(t: &mut Typesetter, blocks: &[Block], i: usize, above: f32) -> Result<f32> {
+    if let Some(room) = blocks.get(i).and_then(heading_room) {
+        return Ok(room + keep_with(t, blocks, i + 1, above + room)?);
+    }
+    Ok(match blocks.get(i) {
         Some(Block::Step {
             kind: StepKind::Action,
             text,
@@ -417,7 +495,7 @@ fn keep_with(t: &mut Typesetter, blocks: &[Block], i: usize) -> Result<f32> {
         }) => {
             let para = t.marked(text, BODY, WIDTH - STEP_INDENT, "");
             let shot = match image {
-                Some(png) => SHOT_GAP + shot_size(png, para.height())?.1,
+                Some(png) => SHOT_GAP + shot_size(png, above + para.height())?.1,
                 None => 0.0,
             };
             para.line_box(0).1 + shot
@@ -433,11 +511,12 @@ fn step(
     number: Option<usize>,
     text: &str,
     image: Option<&[u8]>,
+    above: f32,
 ) -> Result<()> {
     let para = t.marked(text, BODY, WIDTH - STEP_INDENT, "");
     let shot = match image {
         Some(png) => {
-            let (iw, ih) = shot_size(png, para.height())?;
+            let (iw, ih) = shot_size(png, above + para.height())?;
             let (png, _, _) = fit_png(png)?;
             Some((Image::from_png(png.into(), true)?, iw, ih))
         }
@@ -475,7 +554,9 @@ fn layout(t: &mut Typesetter, doc: &Doc) -> Result<Pager> {
     let sub = t.plain(&doc.subtitle, SUBTITLE, WIDTH);
     p.text(&sub, LEFT);
     p.y += 22.0;
+    let mut above = 0.0;
     for (i, b) in doc.blocks.iter().enumerate() {
+        let below = above + heading_room(b).unwrap_or(0.0);
         match b {
             Block::Meta(rows) => {
                 let cols = [
@@ -498,7 +579,7 @@ fn layout(t: &mut Typesetter, doc: &Doc) -> Result<Pager> {
             Block::Heading(h) => {
                 let para = t.plain(h, H2, WIDTH);
                 p.space_unless_top(18.0);
-                let next = keep_with(t, &doc.blocks, i + 1)?;
+                let next = keep_with(t, &doc.blocks, i + 1, below)?;
                 p.break_unless_fits(20.0 + para.height() + next);
                 if !p.at_top() {
                     p.rect((LEFT, p.y, WIDTH, 0.0), 0.0, None, Some(LINE));
@@ -534,7 +615,7 @@ fn layout(t: &mut Typesetter, doc: &Doc) -> Result<Pager> {
             } => {
                 let para = t.marked(text, H3, WIDTH, "");
                 p.space_unless_top(8.0);
-                let next = keep_with(t, &doc.blocks, i + 1)?;
+                let next = keep_with(t, &doc.blocks, i + 1, below)?;
                 p.break_unless_fits(para.height() + 10.0 + next);
                 p.heading(1, &plain(text));
                 p.text(&para, LEFT);
@@ -561,7 +642,7 @@ fn layout(t: &mut Typesetter, doc: &Doc) -> Result<Pager> {
                     }
                     p.y += 14.0;
                 }
-                None => step(t, &mut p, *number, text, image.as_deref())?,
+                None => step(t, &mut p, *number, text, image.as_deref(), above)?,
             },
             Block::Revisions(rows) => {
                 let cols = [
@@ -591,6 +672,11 @@ fn layout(t: &mut Typesetter, doc: &Doc) -> Result<Pager> {
                 );
             }
         }
+        above = if heading_room(b).is_some() {
+            below
+        } else {
+            0.0
+        };
     }
     let total = p.pages.len();
     let made = t.plain("Made with OpenScribe", FOOTER, WIDTH);
@@ -652,19 +738,69 @@ fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
     b.finish()
 }
 
+type FontKey = (u64, u32, Vec<([u8; 4], u32)>);
+
 #[derive(Default)]
-struct Fonts(HashMap<(u64, u32), Option<Font>>);
+struct Fonts(HashMap<FontKey, Option<Font>>);
 
 impl Fonts {
-    fn get(&mut self, f: &FontData) -> Option<Font> {
+    fn get(&mut self, run: &parley::Run<Color>) -> Option<Font> {
+        let f = run.font();
+        let synthesis = run.synthesis();
+        let vars: Vec<([u8; 4], f32)> = synthesis
+            .variation_settings()
+            .iter()
+            .map(|(tag, v)| (tag.to_be_bytes(), *v))
+            .collect();
+        let key = (
+            f.data.id(),
+            f.index,
+            vars.iter().map(|(t, v)| (*t, v.to_bits())).collect(),
+        );
         self.0
-            .entry((f.data.id(), f.index))
+            .entry(key)
             .or_insert_with(|| {
                 let (data, _) = f.data.clone().into_raw_parts();
-                Font::new(data.into(), f.index)
+                if vars.is_empty() {
+                    Font::new(data.into(), f.index)
+                } else {
+                    let coords: Vec<(Tag, f32)> =
+                        vars.iter().map(|(t, v)| (Tag::new(t), *v)).collect();
+                    Font::new_variable(data.into(), f.index, &coords)
+                }
             })
             .clone()
     }
+}
+
+fn glyph_run_glyphs(gr: &GlyphRun<Color>, clusters: &[parley::Cluster<Color>]) -> Vec<KrillaGlyph> {
+    let size = gr.run().font_size();
+    let rtl = gr.run().is_rtl();
+    let mut glyphs = Vec::new();
+    for (n, c) in clusters.iter().enumerate() {
+        let mut range = c.text_range();
+        let neighbours: Box<dyn Iterator<Item = &parley::Cluster<Color>>> = if rtl {
+            Box::new(clusters[..n].iter().rev())
+        } else {
+            Box::new(clusters[n + 1..].iter())
+        };
+        for other in neighbours.take_while(|o| o.is_ligature_continuation()) {
+            let r = other.text_range();
+            range = range.start.min(r.start)..range.end.max(r.end);
+        }
+        for g in c.glyphs() {
+            glyphs.push(KrillaGlyph::new(
+                GlyphId::new(g.id),
+                g.advance / size,
+                g.x / size,
+                -g.y / size,
+                0.0,
+                range.clone(),
+                None,
+            ));
+        }
+    }
+    glyphs
 }
 
 fn draw_text(s: &mut Surface, fonts: &mut Fonts, para: &Para, lines: Range<usize>, x: f32, y: f32) {
@@ -672,42 +808,29 @@ fn draw_text(s: &mut Surface, fonts: &mut Fonts, para: &Para, lines: Range<usize
         let Some(line) = para.layout.get(i) else {
             continue;
         };
+        let mut run_clusters = (usize::MAX, Vec::new(), 0);
         for item in line.items() {
             let PositionedLayoutItem::GlyphRun(gr) = item else {
                 continue;
             };
             let run = gr.run();
-            let Some(font) = fonts.get(run.font()) else {
+            if run_clusters.0 != run.index() {
+                run_clusters = (run.index(), run.visual_clusters().collect(), 0);
+            }
+            let (_, clusters, next) = &mut run_clusters;
+            let want = gr.glyphs().count();
+            let start = *next;
+            let mut have = 0;
+            while let Some(c) = clusters.get(*next)
+                && (have < want || (!run.is_rtl() && c.is_ligature_continuation()))
+            {
+                have += c.glyphs().count();
+                *next += 1;
+            }
+            let Some(font) = fonts.get(run) else {
                 continue;
             };
-            let size = run.font_size();
-            let clusters: Vec<_> = run
-                .visual_clusters()
-                .filter(|c| c.style_index() == gr.style_index())
-                .collect();
-            let mut glyphs = Vec::new();
-            for (n, c) in clusters.iter().enumerate() {
-                // A ligature's glyphs belong to its first cluster; give them the whole text.
-                let mut range = c.text_range();
-                for next in &clusters[n + 1..] {
-                    if !next.is_ligature_continuation() {
-                        break;
-                    }
-                    let r = next.text_range();
-                    range = range.start.min(r.start)..range.end.max(r.end);
-                }
-                for g in c.glyphs() {
-                    glyphs.push(KrillaGlyph::new(
-                        GlyphId::new(g.id),
-                        g.advance / size,
-                        g.x / size,
-                        -g.y / size,
-                        0.0,
-                        range.clone(),
-                        None,
-                    ));
-                }
-            }
+            let glyphs = glyph_run_glyphs(&gr, &clusters[start..*next]);
             if glyphs.is_empty() {
                 continue;
             }
@@ -717,7 +840,7 @@ fn draw_text(s: &mut Surface, fonts: &mut Fonts, para: &Para, lines: Range<usize
                 &glyphs,
                 font,
                 &para.text,
-                size,
+                run.font_size(),
                 false,
             );
         }

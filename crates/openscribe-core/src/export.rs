@@ -295,24 +295,22 @@ fn fit_png(png: &[u8]) -> Result<(Vec<u8>, u32, u32)> {
         .map_err(|e| e.to_string())?
         .into_dimensions()
         .map_err(|e| e.to_string())?;
-    if w <= PRINT_MAX_PX {
+    let long = w.max(h);
+    if long <= PRINT_MAX_PX {
         return Ok((png.to_vec(), w, h));
     }
+    let scale =
+        |n: u32| ((f64::from(n) * f64::from(PRINT_MAX_PX) / f64::from(long)).round() as u32).max(1);
+    let (nw, nh) = (scale(w), scale(h));
     let img = image::load_from_memory(png)
         .map_err(|e| e.to_string())?
         .to_rgba8();
-    let nh = ((f64::from(h) * f64::from(PRINT_MAX_PX) / f64::from(w)).round() as u32).max(1);
-    let small = image::imageops::resize(
-        &img,
-        PRINT_MAX_PX,
-        nh,
-        image::imageops::FilterType::Triangle,
-    );
+    let small = image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle);
     let mut out = Cursor::new(Vec::new());
     small
         .write_to(&mut out, ImageFormat::Png)
         .map_err(|e| e.to_string())?;
-    Ok((out.into_inner(), PRINT_MAX_PX, nh))
+    Ok((out.into_inner(), nw, nh))
 }
 
 fn md_literal(s: &str) -> String {
@@ -892,6 +890,8 @@ mod tests {
         assert_eq!((w, h), (1600, 1000));
         let img = image::load_from_memory(&out).unwrap();
         assert_eq!((img.width(), img.height()), (1600, 1000));
+        let (_, w, h) = fit_png(&png(500, 4000)).unwrap();
+        assert_eq!((w, h), (200, 1600));
         let small = png(200, 100);
         assert_eq!(fit_png(&small).unwrap(), (small, 200, 100));
     }
