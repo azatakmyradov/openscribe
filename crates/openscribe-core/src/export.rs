@@ -7,6 +7,9 @@ use image::{ImageFormat, Rgba, RgbaImage};
 use crate::describe::plain;
 use crate::model::{Guide, Library, SectionBody, Sop, Step, StepKind, date};
 
+mod docx;
+mod pdf;
+
 pub type Result<T> = std::result::Result<T, String>;
 
 enum Block {
@@ -234,6 +237,82 @@ fn callout(kind: StepKind) -> Option<(&'static str, &'static str)> {
         StepKind::Alert => Some(("WARNING", "Important")),
         _ => None,
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Run<'a> {
+    text: &'a str,
+    bold: bool,
+}
+
+#[derive(Debug, PartialEq)]
+struct Markup<'a> {
+    runs: Vec<Run<'a>>,
+    emphasis: bool,
+}
+
+fn markup(s: &str) -> Markup<'_> {
+    let t = s.trim();
+    let (s, emphasis) = match t.strip_prefix('_').and_then(|t| t.strip_suffix('_')) {
+        Some(inner) if !inner.is_empty() => (inner, true),
+        _ => (s, false),
+    };
+    let runs = s
+        .split("**")
+        .enumerate()
+        .filter(|(_, part)| !part.is_empty())
+        .map(|(i, text)| Run {
+            text,
+            bold: i % 2 == 1,
+        })
+        .collect();
+    Markup { runs, emphasis }
+}
+
+#[derive(Debug, PartialEq)]
+struct Line<'a> {
+    bullet: bool,
+    text: &'a str,
+}
+
+fn text_lines(t: &str) -> impl Iterator<Item = Line<'_>> {
+    t.lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| {
+        match l.strip_prefix("- ").or_else(|| l.strip_prefix("* ")) {
+            Some(text) => Line { bullet: true, text },
+            None => Line {
+                bullet: false,
+                text: l,
+            },
+        }
+    })
+}
+
+const PRINT_MAX_PX: u32 = 1600;
+
+fn fit_png(png: &[u8]) -> Result<(Vec<u8>, u32, u32)> {
+    let (w, h) = image::ImageReader::new(Cursor::new(png))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?
+        .into_dimensions()
+        .map_err(|e| e.to_string())?;
+    if w <= PRINT_MAX_PX {
+        return Ok((png.to_vec(), w, h));
+    }
+    let img = image::load_from_memory(png)
+        .map_err(|e| e.to_string())?
+        .to_rgba8();
+    let nh = ((f64::from(h) * f64::from(PRINT_MAX_PX) / f64::from(w)).round() as u32).max(1);
+    let small = image::imageops::resize(
+        &img,
+        PRINT_MAX_PX,
+        nh,
+        image::imageops::FilterType::Triangle,
+    );
+    let mut out = Cursor::new(Vec::new());
+    small
+        .write_to(&mut out, ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    Ok((out.into_inner(), PRINT_MAX_PX, nh))
 }
 
 fn md_literal(s: &str) -> String {
@@ -505,10 +584,23 @@ fn write_html(doc: &Doc, out_dir: &Path) -> Result<PathBuf> {
     Ok(out_dir.join(format!("{base}.html")))
 }
 
+fn write_file(doc: &Doc, out_dir: &Path, ext: &str, bytes: Vec<u8>) -> Result<PathBuf> {
+    let (base, mut file) = reserve(out_dir, &doc.base, ext, false)?;
+    let path = out_dir.join(format!("{base}.{ext}"));
+    if let Err(e) = file.write_all(&bytes) {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err(e.to_string());
+    }
+    Ok(path)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
     Markdown,
     Html,
+    Pdf,
+    Docx,
 }
 
 impl Format {
@@ -516,16 +608,23 @@ impl Format {
         match self {
             Format::Markdown => "Markdown",
             Format::Html => "HTML page",
+            Format::Pdf => "PDF",
+            Format::Docx => "Word document",
         }
     }
 }
 
-pub fn export_guide(g: &Guide, media: &Path, out_dir: &Path, format: Format) -> Result<PathBuf> {
-    let doc = guide_doc(g, media)?;
+fn write(doc: &Doc, out_dir: &Path, format: Format) -> Result<PathBuf> {
     match format {
-        Format::Markdown => write_markdown(&doc, out_dir),
-        Format::Html => write_html(&doc, out_dir),
+        Format::Markdown => write_markdown(doc, out_dir),
+        Format::Html => write_html(doc, out_dir),
+        Format::Pdf => write_file(doc, out_dir, "pdf", pdf::render(doc)?),
+        Format::Docx => write_file(doc, out_dir, "docx", docx::render(doc)?),
     }
+}
+
+pub fn export_guide(g: &Guide, media: &Path, out_dir: &Path, format: Format) -> Result<PathBuf> {
+    write(&guide_doc(g, media)?, out_dir, format)
 }
 
 pub fn export_sop(
@@ -535,11 +634,7 @@ pub fn export_sop(
     out_dir: &Path,
     format: Format,
 ) -> Result<PathBuf> {
-    let doc = sop_doc(lib, sop, media)?;
-    match format {
-        Format::Markdown => write_markdown(&doc, out_dir),
-        Format::Html => write_html(&doc, out_dir),
-    }
+    write(&sop_doc(lib, sop, media)?, out_dir, format)
 }
 
 /// The guide as Markdown text without images, for the clipboard.
@@ -704,6 +799,123 @@ mod tests {
         .unwrap();
         assert!(html.contains("<li><strong>Owner:</strong> keeps this SOP current.</li>"));
         assert!(html.contains("Standard operating procedure · SOP-007"));
+    }
+
+    fn sample_sop(g: &Guide) -> (Library, Sop) {
+        let mut g2 = Guide::new("Second");
+        g2.steps.push(Step::new(StepKind::Action, "Click **Done**"));
+        let mut sop = from_template(
+            Template::Standard,
+            "Team onboarding",
+            &[g.id.clone(), g2.id.clone()],
+        );
+        sop.code = "SOP-007".into();
+        let lib = Library {
+            guides: vec![g.clone(), g2],
+            ..Library::default()
+        };
+        (lib, sop)
+    }
+
+    fn has(bytes: &[u8], needle: &[u8]) -> bool {
+        bytes.windows(needle.len()).any(|w| w == needle)
+    }
+
+    #[test]
+    fn pdf_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let g = sample(dir.path());
+        let path = export_guide(&g, dir.path(), dir.path(), Format::Pdf).unwrap();
+        assert_eq!(path.file_name().unwrap(), "invite-a-teammate.pdf");
+        let pdf = std::fs::read(&path).unwrap();
+        assert!(pdf.starts_with(b"%PDF-") && pdf.ends_with(b"%%EOF"));
+        assert!(has(&pdf, b"/Subtype/Image"));
+        assert!(has(&pdf, b"/FontFile2") && has(&pdf, b"/ToUnicode"));
+        let (lib, sop) = sample_sop(&g);
+        let path = export_sop(&lib, &sop, dir.path(), dir.path(), Format::Pdf).unwrap();
+        assert_eq!(path.file_name().unwrap(), "team-onboarding-sop.pdf");
+        assert!(has(&std::fs::read(path).unwrap(), b"/Outlines"));
+    }
+
+    fn docx_part(path: &Path, name: &str) -> String {
+        use std::io::Read;
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+        let mut out = String::new();
+        zip.by_name(name).unwrap().read_to_string(&mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn docx_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut g = sample(dir.path());
+        g.steps
+            .push(Step::new(StepKind::Alert, "Don't paste \u{1b}secrets"));
+        let path = export_guide(&g, dir.path(), dir.path(), Format::Docx).unwrap();
+        assert_eq!(path.file_name().unwrap(), "invite-a-teammate.docx");
+        let xml = docx_part(&path, "word/document.xml");
+        assert!(xml.contains("<w:t xml:space=\"preserve\">Invite a &lt;teammate&gt;</w:t>"));
+        assert!(xml.contains("<w:pStyle w:val=\"Step\"/><w:keepNext/>"));
+        assert!(xml.contains("<w:b/><w:bCs/></w:rPr><w:t xml:space=\"preserve\">Invite</w:t>"));
+        assert!(xml.contains("<w:pStyle w:val=\"Tip\"/>"));
+        assert!(xml.contains("Don't paste secrets"));
+        assert!(xml.contains("r:embed=\"rIdImg1\""));
+        assert!(docx_part(&path, "word/_rels/document.xml.rels").contains("media/step-001.png"));
+        let png = {
+            use std::io::Read;
+            let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+            let mut b = Vec::new();
+            zip.by_name("word/media/step-001.png")
+                .unwrap()
+                .read_to_end(&mut b)
+                .unwrap();
+            b
+        };
+        assert_eq!(
+            png,
+            render_step_image(dir.path(), &g.steps[0]).unwrap().unwrap()
+        );
+        let (lib, sop) = sample_sop(&g);
+        let path = export_sop(&lib, &sop, dir.path(), dir.path(), Format::Docx).unwrap();
+        let xml = docx_part(&path, "word/document.xml");
+        assert!(xml.contains("<w:pStyle w:val=\"Heading1\"/>"));
+        assert!(xml.contains("Part 2: Second"));
+        assert!(xml.contains("<w:tblHeader/>"));
+        assert!(
+            docx_part(&path, "docProps/core.xml").contains("<dc:title>Team onboarding</dc:title>")
+        );
+    }
+
+    #[test]
+    fn big_screenshots_shrink_for_print() {
+        let (out, w, h) = fit_png(&png(3200, 2000)).unwrap();
+        assert_eq!((w, h), (1600, 1000));
+        let img = image::load_from_memory(&out).unwrap();
+        assert_eq!((img.width(), img.height()), (1600, 1000));
+        let small = png(200, 100);
+        assert_eq!(fit_png(&small).unwrap(), (small, 200, 100));
+    }
+
+    #[test]
+    fn markup_runs() {
+        let run = |text, bold| Run { text, bold };
+        assert_eq!(
+            markup("Click **Save** now").runs,
+            vec![run("Click ", false), run("Save", true), run(" now", false)]
+        );
+        assert_eq!(
+            markup("_No guides added yet._"),
+            Markup {
+                runs: vec![run("No guides added yet.", false)],
+                emphasis: true
+            }
+        );
+        let line = |bullet, text| Line { bullet, text };
+        let lines: Vec<_> = text_lines("Intro\n\n- one\n* two").collect();
+        assert_eq!(
+            lines,
+            vec![line(false, "Intro"), line(true, "one"), line(true, "two")]
+        );
     }
 
     #[test]

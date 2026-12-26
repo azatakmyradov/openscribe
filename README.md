@@ -27,8 +27,8 @@ Chrome extension ──HTTP (127.0.0.1, pairing token)──▶ capture server �
   its steps join the desktop recording.
 - Both feed the same steps, so the editor, SOPs and exports don't care where a step came from.
 - **`crates/openscribe-core`** holds the model, the SQLite store with content-addressed media,
-  the capture server, step descriptions, SOP versioning, search, feedback and HTML/Markdown
-  export. It has no UI dependencies.
+  the capture server, step descriptions, SOP versioning, search, feedback and PDF, Word,
+  HTML and Markdown export. It has no UI dependencies.
 - **`app/`** is the desktop app, built on [Rune](https://github.com/anomalyco/rune) and
   `rune-kit`. It holds the guide editor (redaction, tips, alerts, reordering, screenshot import),
   the SOP builder (templates, sections, procedures made of guides, review workflow), the feedback
@@ -45,8 +45,10 @@ Chrome extension ──HTTP (127.0.0.1, pairing token)──▶ capture server �
   and card fields are covered automatically in browser screenshots.
 - SOPs from templates (standard, quick, onboarding) with document ID, owner, department, review
   cycle, status (draft → in review → approved → archived) and automatic version history.
-- Export guides and SOPs as a self-contained HTML page or Markdown with an image folder, or copy
-  the steps as text.
+- Export guides and SOPs as a PDF (A4, with bookmarks and page numbers), a Word document that
+  uses Word's own heading and list styles, a self-contained HTML page, or Markdown with an image
+  folder, or copy the steps as text. PDFs embed [Inter](crates/openscribe-core/assets/fonts)
+  (SIL Open Font License) and fall back to system fonts for other scripts.
 - In-app reporting (<kbd>⇧⌘F</kbd> on macOS, <kbd>Ctrl+Shift+F</kbd> on Windows) with optional
   diagnostics, stored locally and sent to GitHub as a prefilled issue when you choose.
 

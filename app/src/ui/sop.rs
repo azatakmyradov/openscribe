@@ -57,7 +57,7 @@ fn status_menu(ui: &Ui, sop: &Sop, layer: &mut Vec<El>) -> El {
 }
 
 fn header_actions(ui: &Ui, sop: &Sop, layer: &mut Vec<El>) -> Vec<El> {
-    let (a, b, c) = (sop.id.clone(), sop.id.clone(), sop.id.clone());
+    let (a, c) = (sop.id.clone(), sop.id.clone());
     let export = Menu::new("sop-export-menu")
         .open(ui.s.menu.as_deref() == Some("sop-export"))
         .placement(Placement::BottomEnd)
@@ -68,22 +68,30 @@ fn header_actions(ui: &Ui, sop: &Sop, layer: &mut Vec<El>) -> Vec<El> {
             })
             .key("sop-export-trigger"),
         )
-        .item(
-            MenuItem::new("HTML page")
-                .description("Printable, with every screenshot")
-                .on_select(move |s: &mut App| {
-                    s.menu = None;
-                    s.export_sop(&a, Format::Html)
-                }),
-        )
-        .item(
-            MenuItem::new("Markdown")
-                .description("For wikis and document systems")
-                .on_select(move |s: &mut App| {
-                    s.menu = None;
-                    s.export_sop(&b, Format::Markdown)
-                }),
-        )
+        .item(export_item(
+            "PDF",
+            "Ready to print, sign off or file",
+            &a,
+            Format::Pdf,
+        ))
+        .item(export_item(
+            "Word document",
+            "To edit or file in a document system",
+            &a,
+            Format::Docx,
+        ))
+        .item(export_item(
+            "HTML page",
+            "One file with every screenshot",
+            &a,
+            Format::Html,
+        ))
+        .item(export_item(
+            "Markdown",
+            "For wikis and repos",
+            &a,
+            Format::Markdown,
+        ))
         .on_close(|s: &mut App| s.menu = None)
         .build(ui.k, layer);
     vec![
@@ -94,6 +102,16 @@ fn header_actions(ui: &Ui, sop: &Sop, layer: &mut Vec<El>) -> Vec<El> {
         })
         .key("sop-delete"),
     ]
+}
+
+fn export_item(label: &str, description: &str, id: &str, format: Format) -> MenuItem {
+    let id = id.to_string();
+    MenuItem::new(label)
+        .description(description)
+        .on_select(move |s: &mut App| {
+            s.menu = None;
+            s.export_sop(&id, format)
+        })
 }
 
 fn title_block(ui: &Ui, sop: &Sop) -> El {
