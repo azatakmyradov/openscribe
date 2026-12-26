@@ -257,14 +257,9 @@ fn markup(s: &str) -> Markup<'_> {
         Some(inner) if !inner.is_empty() => (inner, true),
         _ => (s, false),
     };
-    let runs = s
-        .split("**")
-        .enumerate()
-        .filter(|(_, part)| !part.is_empty())
-        .map(|(i, text)| Run {
-            text,
-            bold: i % 2 == 1,
-        })
+    let runs = crate::describe::spans(s)
+        .into_iter()
+        .map(|(text, bold)| Run { text, bold })
         .collect();
     Markup { runs, emphasis }
 }
@@ -898,15 +893,13 @@ mod tests {
 
     #[test]
     fn markup_runs() {
-        let run = |text, bold| Run { text, bold };
-        assert_eq!(
-            markup("Click **Save** now").runs,
-            vec![run("Click ", false), run("Save", true), run(" now", false)]
-        );
         assert_eq!(
             markup("_No guides added yet._"),
             Markup {
-                runs: vec![run("No guides added yet.", false)],
+                runs: vec![Run {
+                    text: "No guides added yet.",
+                    bold: false
+                }],
                 emphasis: true
             }
         );

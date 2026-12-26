@@ -112,7 +112,7 @@ fn printable(s: &str) -> String {
         .filter_map(|c| match c {
             '\t' => Some(' '),
             '\n' => Some(c),
-            c if c.is_control() => None,
+            c if c.is_control() || c == '\u{FFFE}' || c == '\u{FFFF}' => None,
             c => Some(c),
         })
         .collect()
@@ -147,7 +147,9 @@ impl Typesetter {
         let mut b = self
             .layouts
             .ranged_builder(&mut self.fonts, &text, 1.0, false);
-        b.push_default(StyleProperty::FontFamily(FontFamily::from("Inter")));
+        b.push_default(StyleProperty::FontFamily(FontFamily::from(
+            "Inter, \"Segoe UI Symbol\", \"Apple Symbols\", \"Noto Sans Symbols 2\"",
+        )));
         b.push_default(StyleProperty::FontSize(style.size));
         b.push_default(StyleProperty::FontWeight(FontWeight::new(style.weight)));
         b.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
@@ -614,30 +616,36 @@ fn text_line(t: &mut Typesetter, line: &super::Line) -> (Rc<Para>, f32) {
     }
 }
 
-fn keep(t: &mut Typesetter, blocks: &[Block], i: usize, above: f32) -> Result<f32> {
-    let Some(b) = blocks.get(i) else {
-        return Ok(0.0);
-    };
-    if let Some(h) = heading_plan(t, b) {
+fn keep(t: &mut Typesetter, blocks: &[Block], mut i: usize, mut above: f32) -> Result<f32> {
+    let mut headings = 0.0;
+    while let Some(h) = blocks.get(i).and_then(|b| heading_plan(t, b)) {
         let gap = blocks
             .get(i + 1)
             .and_then(|n| heading_plan(t, n))
             .map_or(0.0, |n| n.gap);
-        let rest = keep(t, blocks, i + 1, above + h.height + gap)?;
-        return Ok(h.height + gap + rest);
+        headings += h.height + gap;
+        above += h.height + gap;
+        i += 1;
+        if headings > BOTTOM - TOP {
+            return Ok(headings);
+        }
     }
-    Ok(match b {
-        Block::Step {
-            kind, text, image, ..
-        } => match callout(*kind) {
-            Some((_, label)) => callout_plan(t, *kind, label, text, above).keep,
-            None => step_plan(t, text, image.as_deref(), above)?.keep,
-        },
-        Block::Text(text) => text_lines(text)
-            .next()
-            .map_or(0.0, |line| text_line(t, &line).0.line_box(0).1),
-        b => table_of(b).map_or(0.0, |tbl| tbl.keep(t, above)),
-    })
+    let Some(b) = blocks.get(i) else {
+        return Ok(headings);
+    };
+    Ok(headings
+        + match b {
+            Block::Step {
+                kind, text, image, ..
+            } => match callout(*kind) {
+                Some((_, label)) => callout_plan(t, *kind, label, text, above).keep,
+                None => step_plan(t, text, image.as_deref(), above)?.keep,
+            },
+            Block::Text(text) => text_lines(text)
+                .next()
+                .map_or(0.0, |line| text_line(t, &line).0.line_box(0).1),
+            b => table_of(b).map_or(0.0, |tbl| tbl.keep(t, above)),
+        })
 }
 
 fn step(
@@ -654,7 +662,12 @@ fn step(
         let cy = p.y + (top + bottom) / 2.0;
         let r = 10.0;
         p.rect((LEFT, cy - r, 2.0 * r, 2.0 * r), r, Some(ACCENT), None);
-        let num = t.plain(&n.to_string(), NUMBER, 2.0 * r);
+        let mut num = t.plain(&n.to_string(), NUMBER, WIDTH);
+        let fit = 2.0 * r - 4.0;
+        if num.layout.width() > fit {
+            let size = NUMBER.size * fit / num.layout.width();
+            num = t.plain(&n.to_string(), Style { size, ..NUMBER }, WIDTH);
+        }
         let (nw, nh) = (num.layout.width(), num.height());
         p.text_at(&num, LEFT + r - nw / 2.0, cy - nh / 2.0);
     }
@@ -1018,7 +1031,7 @@ pub(super) fn render(doc: &Doc) -> Result<Vec<u8>> {
     pdf.set_outline(outline(&pager.headings));
     pdf.set_metadata(
         Metadata::new()
-            .title(doc.title.clone())
+            .title(printable(&doc.title))
             .creator("OpenScribe".into()),
     );
     pdf.finish()
