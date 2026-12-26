@@ -721,10 +721,17 @@ fn layout(t: &mut Typesetter, doc: &Doc) -> Result<Pager> {
             } else if let Block::Step { text, .. } = b {
                 p.heading(1, &plain(text));
             }
+            let before = p.pages.len();
             p.text(&h.para, LEFT);
             p.y += HEAD_PAD;
             let gap = next.map_or(0.0, |n| n.gap);
-            next_above = if whole { above + h.height + gap } else { 0.0 };
+            next_above = if !whole {
+                0.0
+            } else if p.pages.len() != before {
+                p.y - TOP + gap
+            } else {
+                above + h.height + gap
+            };
         } else {
             match b {
                 Block::Text(text) => {
