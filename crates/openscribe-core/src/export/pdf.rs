@@ -170,7 +170,7 @@ impl Typesetter {
         for (j, vs) in text.match_indices('\u{FE0F}') {
             let start = text[..j].char_indices().next_back().map_or(j, |(i, _)| i);
             b.push(
-                StyleProperty::FontFamily(FontFamily::from("emoji")),
+                StyleProperty::FontFamily(FontFamily::from("emoji, Inter")),
                 start..j + vs.len(),
             );
         }
