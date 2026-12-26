@@ -410,11 +410,12 @@ impl Table {
 
     fn keep(&self, t: &mut Typesetter, above: f32) -> f32 {
         let head_h = self.head(t).map_or(0.0, |h| h.1);
-        let first = self
-            .rows
-            .first()
-            .map_or(0.0, |cells| self.row(t, cells, false).1);
-        head_h + first.min(BOTTOM - TOP - above - head_h).max(0.0)
+        let Some(cells) = self.rows.first() else {
+            return head_h;
+        };
+        let (paras, h) = self.row(t, cells, false);
+        let line = paras.iter().map(|p| p.line_box(0).1).fold(0.0, f32::max) + 2.0 * PAD_Y;
+        head_h + h.min((BOTTOM - TOP - above - head_h).max(line))
     }
 
     fn draw(&self, t: &mut Typesetter, p: &mut Pager, above: f32) {
@@ -691,11 +692,7 @@ fn layout(t: &mut Typesetter, doc: &Doc) -> Result<Pager> {
             }
             let next = doc.blocks.get(i + 1).and_then(|n| heading_plan(t, n));
             let k = keep(t, &doc.blocks, i, above)?;
-            let whole = if flowing {
-                next.is_none()
-            } else {
-                fits(k, above)
-            };
+            let whole = next.is_none() || (!flowing && fits(k, above));
             flowing = !whole && next.is_some();
             let page = p.pages.len();
             p.break_unless_fits(if whole { k } else { h.height });
