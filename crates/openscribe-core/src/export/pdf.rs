@@ -167,6 +167,13 @@ impl Typesetter {
             }
             at += t.len();
         }
+        for (j, vs) in text.match_indices('\u{FE0F}') {
+            let start = text[..j].char_indices().next_back().map_or(j, |(i, _)| i);
+            b.push(
+                StyleProperty::FontFamily(FontFamily::from("emoji")),
+                start..j + vs.len(),
+            );
+        }
         let mut layout = b.build(&text);
         layout.break_all_lines(Some(width));
         layout.align(Alignment::Start, AlignmentOptions::default());
