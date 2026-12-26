@@ -681,11 +681,27 @@ fn layout(t: &mut Typesetter, doc: &Doc) -> Result<Pager> {
     p.text(&sub, LEFT);
     p.y += 22.0;
     let mut above = p.y - TOP;
+    let mut flowing = false;
     for (i, b) in doc.blocks.iter().enumerate() {
         let mut next_above = 0.0;
         if let Some(h) = heading_plan(t, b) {
             p.space_unless_top(h.gap);
-            p.break_unless_fits(keep(t, &doc.blocks, i, above)?);
+            if i == 0 {
+                above = p.y - TOP;
+            }
+            let next = doc.blocks.get(i + 1).and_then(|n| heading_plan(t, n));
+            let k = keep(t, &doc.blocks, i, above)?;
+            let whole = if flowing {
+                next.is_none()
+            } else {
+                fits(k, above)
+            };
+            flowing = !whole && next.is_some();
+            let page = p.pages.len();
+            p.break_unless_fits(if whole { k } else { h.height });
+            if p.pages.len() != page {
+                above = 0.0;
+            }
             if let Block::Heading(title) = b {
                 if !p.at_top() {
                     p.rect((LEFT, p.y, WIDTH, 0.0), 0.0, None, Some(LINE));
@@ -697,12 +713,8 @@ fn layout(t: &mut Typesetter, doc: &Doc) -> Result<Pager> {
             }
             p.text(&h.para, LEFT);
             p.y += HEAD_PAD;
-            let gap = doc
-                .blocks
-                .get(i + 1)
-                .and_then(|n| heading_plan(t, n))
-                .map_or(0.0, |n| n.gap);
-            next_above = above + h.height + gap;
+            let gap = next.map_or(0.0, |n| n.gap);
+            next_above = if whole { above + h.height + gap } else { 0.0 };
         } else {
             match b {
                 Block::Text(text) => {
