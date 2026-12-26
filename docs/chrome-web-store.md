@@ -25,7 +25,7 @@ HOW IT WORKS
 2. In OpenScribe, open Settings → Browser extension and copy the pairing token.
 3. Click the OpenScribe Capture icon, paste the token and press Connect.
 4. Open the page you want to document, press Start capture and do the task.
-5. Press Stop. The guide opens in OpenScribe, where you can edit steps, blur parts of screenshots, add tips, and export to HTML or Markdown.
+5. Press Stop. The guide opens in OpenScribe, where you can edit steps, blur parts of screenshots, add tips, and export to PDF, Word, HTML or Markdown.
 
 PRIVATE BY DESIGN
 • Everything stays on your computer. The extension talks only to the OpenScribe app on 127.0.0.1. It contacts no other server.

@@ -32,14 +32,7 @@ fn missing(ui: &Ui) -> common::Page {
 
 fn header_actions(ui: &Ui, g: &Guide, layer: &mut Vec<El>) -> Vec<El> {
     let id = g.id.clone();
-    let (a, b, c, d, e, f) = (
-        id.clone(),
-        id.clone(),
-        id.clone(),
-        id.clone(),
-        id.clone(),
-        id.clone(),
-    );
+    let (c, d, e, f) = (id.clone(), id.clone(), id.clone(), id.clone());
     let sop = id.clone();
     let export = Menu::new("export-menu")
         .open(ui.s.menu.as_deref() == Some("export"))
@@ -54,22 +47,30 @@ fn header_actions(ui: &Ui, g: &Guide, layer: &mut Vec<El>) -> Vec<El> {
                 .build(ui.k)
                 .key("export-trigger"),
         )
-        .item(
-            MenuItem::new("HTML page")
-                .description("One file with screenshots, ready to share")
-                .on_select(move |s: &mut App| {
-                    s.menu = None;
-                    s.export_guide(&a, Format::Html)
-                }),
-        )
-        .item(
-            MenuItem::new("Markdown")
-                .description("For docs, wikis and repos")
-                .on_select(move |s: &mut App| {
-                    s.menu = None;
-                    s.export_guide(&b, Format::Markdown)
-                }),
-        )
+        .item(export_item(
+            "PDF",
+            "Ready to print, email or file",
+            &id,
+            Format::Pdf,
+        ))
+        .item(export_item(
+            "Word document",
+            "To edit in Word or Google Docs",
+            &id,
+            Format::Docx,
+        ))
+        .item(export_item(
+            "HTML page",
+            "One file with screenshots, ready to share",
+            &id,
+            Format::Html,
+        ))
+        .item(export_item(
+            "Markdown",
+            "For docs, wikis and repos",
+            &id,
+            Format::Markdown,
+        ))
         .separator()
         .item(
             MenuItem::new("Copy steps as text").on_select_tx(move |s: &mut App, tx: &mut Tx| {
@@ -132,6 +133,16 @@ fn header_actions(ui: &Ui, g: &Guide, layer: &mut Vec<El>) -> Vec<El> {
         .on_close(|s: &mut App| s.menu = None)
         .build(ui.k, layer);
     vec![export, more]
+}
+
+fn export_item(label: &str, description: &str, id: &str, format: Format) -> MenuItem {
+    let id = id.to_string();
+    MenuItem::new(label)
+        .description(description)
+        .on_select(move |s: &mut App| {
+            s.menu = None;
+            s.export_guide(&id, format)
+        })
 }
 
 pub fn pick_images(tx: &mut Tx, guide: String) {
